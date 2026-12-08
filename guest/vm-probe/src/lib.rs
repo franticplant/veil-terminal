@@ -1,7 +1,7 @@
 //! The Microdroid diagnostic payload.
 //!
 //! Microdroid calls `AVmPayload_main` after boot. The payload listens on
-//! AF_VSOCK port 5000 and serves a small, line-oriented diagnostic shell. The
+//! AF_VSOCK port 40500 and serves a small, line-oriented diagnostic shell. The
 //! host side can send commands (`env`, `ps`, `exec ...`, `seccomp`, ...) over
 //! that stream, so the guest can be probed from the API without rebuilding the
 //! payload for every experiment.
@@ -26,7 +26,7 @@ const AF_VSOCK: i32 = 40;
 /// Bind to any local CID; the host connects to the VM's assigned CID.
 const VMADDR_CID_ANY: u32 = u32::MAX;
 const VMADDR_CID_HOST: u32 = 2;
-const PORT: u32 = 5000;
+const PORT: u32 = 40500;
 const END: &str = "\n__VEIL_PROBE_END__\n";
 const CMD_END: &str = "\n__VEIL_CMD_END__\n";
 

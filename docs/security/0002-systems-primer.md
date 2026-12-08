@@ -307,7 +307,7 @@ SSH provides authentication and integrity.
 **vsock** is a socket family for host↔guest communication. It has a context ID
 (CID) and port.
 
-In Veil, the host connects to guest vsock ports 5000 (engine protocol) and 5001
+In Veil, the host connects to guest vsock ports 40500 (engine protocol) and 40501
 (broker). The guest can listen; it cannot initiate arbitrary outbound vsock
 connections.
 
