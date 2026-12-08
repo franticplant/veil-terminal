@@ -1,0 +1,20 @@
+[package]
+name = "veil-vm-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+libc.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "rt", "sync"] }
+veil-engine = { path = "../../core/engine" }
+veil-engine-host = { path = "../engine-host" }
+veil-obs.workspace = true
+
+[lints]
+workspace = true

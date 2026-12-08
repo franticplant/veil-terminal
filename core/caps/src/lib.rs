@@ -12,25 +12,94 @@ mod known_hosts;
 
 use std::future::Future;
 use std::io;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::time::Duration;
 
 use russh::keys::PublicKey;
 use russh::keys::known_hosts::{check_known_hosts_path, learn_known_hosts_path};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use veil_protocol::v1;
 
-/// How a component obtains a connected TCP stream. Today [`DirectDialer`]
-/// connects from this process; later the Network Broker hands over one
-/// approved, already-connected socket and the engine never creates
-/// connections itself.
+/// A connected byte stream the engine may speak SSH over. It is deliberately
+/// not `TcpStream`: the native broker can hand over a socket, and the VM host
+/// hands over a vsock stream, without changing the engine.
+pub trait Connection: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Connection for T {}
+
+/// One approved connection: the stream and, when the broker knows it, the peer
+/// address for diagnostics.
+pub struct Dialed {
+    pub stream: Box<dyn Connection>,
+    pub peer: Option<SocketAddr>,
+}
+
+/// How a component obtains an approved connection. Today [`DirectDialer`]
+/// connects from this process; later the Network Broker hands over one already
+/// connected stream and the engine never creates connections itself.
 pub trait Dialer: Send + Sync + 'static {
     fn dial<'a>(
         &'a self,
         host: &'a str,
         port: u16,
-    ) -> Pin<Box<dyn Future<Output = io::Result<TcpStream>> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = io::Result<Dialed>> + Send + 'a>>;
+
+    /// Dial one brokered connection by its frontend-issued lease. A dialer
+    /// that cannot enforce leases (direct/fixed) ignores the ID; the VM
+    /// broker must match it exactly.
+    fn dial_with_connection<'a>(
+        &'a self,
+        host: &'a str,
+        port: u16,
+        _connection_id: u64,
+    ) -> Pin<Box<dyn Future<Output = io::Result<Dialed>> + Send + 'a>> {
+        self.dial(host, port)
+    }
+}
+
+/// A dialer for a session that already owns its stream.
+///
+/// A supervisor obtains the broker stream, passes its descriptor to a session
+/// worker, and the worker hands it to the engine through this type. The dial
+/// is single-use: a worker must never silently reuse the stream for a second
+/// session.
+pub struct FixedDialer {
+    stream: std::sync::Mutex<Option<Box<dyn Connection>>>,
+    peer: Option<SocketAddr>,
+}
+
+impl FixedDialer {
+    pub fn new(stream: Box<dyn Connection>, peer: Option<SocketAddr>) -> Self {
+        Self {
+            stream: std::sync::Mutex::new(Some(stream)),
+            peer,
+        }
+    }
+}
+
+impl Dialer for FixedDialer {
+    fn dial<'a>(
+        &'a self,
+        _host: &'a str,
+        _port: u16,
+    ) -> Pin<Box<dyn Future<Output = io::Result<Dialed>> + Send + 'a>> {
+        Box::pin(async move {
+            let stream = self
+                .stream
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::AlreadyExists, "session stream already used")
+                })?;
+            Ok(Dialed {
+                stream,
+                peer: self.peer,
+            })
+        })
+    }
 }
 
 /// Connects directly, with a timeout.
@@ -43,10 +112,17 @@ impl Dialer for DirectDialer {
         &'a self,
         host: &'a str,
         port: u16,
-    ) -> Pin<Box<dyn Future<Output = io::Result<TcpStream>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = io::Result<Dialed>> + Send + 'a>> {
         Box::pin(async move {
             match tokio::time::timeout(self.timeout, TcpStream::connect((host, port))).await {
-                Ok(r) => r,
+                Ok(Ok(stream)) => {
+                    let peer = stream.peer_addr().ok();
+                    Ok(Dialed {
+                        stream: Box::new(stream),
+                        peer,
+                    })
+                }
+                Ok(Err(e)) => Err(e),
                 Err(_) => Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     format!("no connection within {:?}", self.timeout),

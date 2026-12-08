@@ -1,84 +1,160 @@
 # Veil Terminal
 
-An Android SSH workstation that treats remote-facing protocol processing as hostile. The long-term
-design runs SSH, terminal parsing and other remote-facing code in separate compartments inside a
-pKVM-protected Microdroid VM, with networking, VM control, credentials and the UI split across
-separate Android identities. See [docs/design/0000-bootstrap-proposal.md](docs/design/0000-bootstrap-proposal.md) and,
-for where each component lives now and how it moves, [docs/design/0001-component-layout.md](docs/design/0001-component-layout.md).
+An Android SSH workstation built around nested security boundaries: separate Android packages, a
+protected Microdroid VM, and the access and authority boundaries inside it. In VM mode, remote-facing
+SSH and terminal code runs in a protected Microdroid guest; the main app
+retains network dialing, host-key policy and Keystore signing. Each SSH-key signature requires strong
+biometric authorization, and SSH private keys never enter the guest. A separate `.vm` Android
+package hosts the VM with AVF permissions but no `INTERNET` or SSH keys. The native engine remains an
+explicit fallback, never a silent substitution.
 
-What works today:
-- SSH sessions, with password, keyboard-interactive or key login. Keys are
-  ECDSA P-256 in Android Keystore or StrongBox, and the engine never sees
-  them. Host keys are trust-on-first-use; a changed key is refused.
-- A terminal for full-screen programs:
-  - 256 and true colors, mouse reporting, bracketed paste;
-  - copy-only OSC 52, asked first;
-  - scrollback, pinch to change the text size;
-  - fullscreen that can cover the notch, all orientations;
-  - themes, including AMOLED black.
-- Sessions that keep running in the background.
-- A typed development API (devd + veil-ctl) for driving the phone from a
-  laptop.
+Inside that same VM, the experimental **Workers** layout narrows each session worker's access to its
+own control/data channels. A supervisor owns session admission, connection leases and frame
+validation, rejecting cross-session messages and treating worker output as untrusted; a separate
+guest broker handles the host network relay, and a dedicated spawner creates one short-lived worker
+per SSH session. Workers receive neither vsock listeners nor other sessions' descriptors. These are
+protocol-enforced authority and capability boundaries — who may dial, own a lease, sign, or emit
+frames for a session — plus deliberately limited descriptor grants, not merely crash containment.
+They are not kernel-enforced tenant isolation: all Workers processes share the
+guest UID (6000 on the tested build) and one SELinux domain, so same-UID signals and denial of
+service remain possible. In `v0.1.0`, **Monolith** is the stable default; **Workers** is selectable
+and experimental.
 
-It is built incrementally: every stage is an APK you can install and use, and authority moves
-behind stronger boundaries over time. Today it is a skeleton: the UI talks to the Rust engine
-through the engine protocol, in one process.
+The current stable release is `v0.1.0`, validated on a Pixel 8 running GrapheneOS.
 
-## Layout
+```mermaid
+flowchart LR
+  Remote[(SSH server)]
+
+  subgraph Main["Main APK · network, pins, signing authority"]
+    UI["UI / SessionRegistry"]
+    Keys["Keystore SSH keys<br/>biometric per signature"]
+    Pins["Host-key pins"]
+    Broker["Native network broker"]
+  end
+
+  subgraph VMHost[".vm APK · AVF · no INTERNET or SSH keys"]
+    Host["VmHostService / EngineProxy"]
+  end
+
+  subgraph Guest["Protected Microdroid VM"]
+    Engine["Monolith<br/>stable default · one process"]
+    subgraph Workers["Workers · experimental · same UID/domain"]
+      Sup["supervisor<br/>admission · leases · frame gate"]
+      GuestBroker["guest broker<br/>host relay · vsock 5001"]
+      Spawner["spawner<br/>one worker per session"]
+      Worker["session worker<br/>own control/data channels"]
+    end
+  end
+
+  subgraph Dev["devd APK · development only"]
+    Devd["TLS API / journal<br/>logs / metrics / updater"]
+  end
+
+  UI -->|engine protocol| Host
+  Host <-->|vsock 5000| Engine
+  Host -.->|vsock 5000 when Workers selected| Sup
+  Host <-->|vsock 5001| Engine
+  Host -.->|vsock 5001 when Workers selected| GuestBroker
+  GuestBroker -->|connection lease + stream| Sup
+  Sup -->|session-scoped control/data| Worker
+  Sup -->|spawn request| Spawner
+  Spawner -->|fork| Worker
+  UI --> Keys
+  UI --> Pins
+  Engine -.->|SignRequest| UI
+  Broker -->|TCP| Remote
+  Broker -->|connected fd| Host
+  Devd -.->|typed Binder| UI
+  Devd -.->|VM probe and status| Host
+```
+
+Guest-internal gates restrict protocol access; they do not provide per-role UID isolation.
+
+Today the main app still holds `INTERNET` and the SSH signing authority. The planned `.net` package
+will own networking and `.vault` will own key use; neither is part of this release.
+
+## What it does
+
+- SSH with password, keyboard-interactive or key login. Keys are ECDSA P-256 in Android Keystore,
+  using StrongBox by default where available; new keys require strong-biometric authentication for
+  each signature. The engine never sees a private key.
+- Optional SSH bastion / jump host profiles. The first TCP stream goes to the bastion and the
+  worker opens a direct-tcpip channel to the final target.
+- Experimental **Workers** layout: session-scoped channels and supervisor-enforced admission, lease
+  matching and frame validation limit each worker's authority inside one VM. Processes share the
+  guest UID and SELinux domain; this is not kernel-enforced tenant isolation. **Monolith** remains
+  the stable default.
+- Post-quantum hybrid key exchange (`mlkem768x25519-sha256`) by default, with classical only for
+  explicitly allowed hosts.
+- Host keys are pinned by the app for both native and VM sessions; a changed key is refused.
+- A real terminal: true color, mouse, bracketed paste, scrollback, pinch-to-resize, fullscreen,
+  notch coverage, themes, and copy-only OSC 52. The bundled **Hack Nerd Font Mono** gives
+  shell prompts, tmux, and editor icons the glyphs they expect without requiring a device font.
+- Sessions continue in the background; the VM host is a foreground service.
+- VM host metrics, VM console logs and guest uptime are exposed through devd and `veil-ctl`.
+- Native engine choice remains available for comparison and recovery; VM failure is reported, not
+  hidden.
+
+## Install
+
+For VM mode, install both APKs and grant the one-time AVF permissions:
+
+```sh
+scripts/grant-avf
+```
+
+Then open Veil → Settings → Engine → **VM (Microdroid)** and restart Veil. Native mode needs only
+the main APK. `devd` and the dev APK are development tools and are not required in production.
+
+## Repository map
 
 | Path | What |
 |---|---|
-| `proto/` | The engine protocol schema, shared by Rust and Kotlin |
-| `core/protocol` | Rust protocol types, limits, checked decoding |
-| `core/engine` | The engine (no Android dependencies) |
-| `core/term` | The terminal emulator boundary: remote bytes in, plain frames out |
-| `core/caps` | Capabilities the engine is handed: `Dialer`, `HostKeyStore` |
-| `core/obs` | Log ring and counters |
-| `core/wire` | Framing for the protocol on streams (process / VM boundary) |
-| `guest/engine-host` | The engine as its own process on a stream (the Microdroid payload's core) |
-| `android/jni` | The JNI byte pipe into the engine (`libveil_jni.so`) |
-| `android/engine-client` | Kotlin: `EngineBackend`, `EngineConnection`, the native pipe |
-| `android/frontend` | The disposable v0.x UI; depends only on `engine-client` |
-| `android/app` | The package: `dev` and `prod` flavors of one application ID |
-| `build/Containerfile` | The only build environment, local and CI |
-| `scripts/` | Build, sign, release checks |
-| `android/devd` | The dev agent package: listener, pairing, updater (never on a production setup) |
-| `android/devapi` | The dev API's method specs and the DevHooks Binder interface |
-| `dev/ctl` | `veil-ctl`, the laptop CLI for the dev agent |
-| `dev/signing` | The public signing certificate and its pinned digest |
+| `proto/`, `core/protocol` | Engine protocol schema and checked Rust types |
+| `core/engine` | SSH sessions, prompts, framing, rendered frames |
+| `core/term` | Terminal emulation boundary |
+| `core/caps` | `Dialer`, `HostKeyStore` capability traits |
+| `core/obs` | Log rings, counters, process metrics |
+| `guest/engine-host` | Engine on a stream; the native host and the VM payload's core |
+| `guest/vm-engine` | Microdroid Monolith payload and guest broker |
+| `guest/vm-engine-workers` | Experimental same-VM supervisor, broker, spawner and per-session workers |
+| `guest/vm-probe` | Dev-only Microdroid capability and tenant probe |
+| `android/app` | Main APK: UI, session coordination, Keystore signer, host-key pins |
+| `android/vm` | `.vm` APK: AVF host, VM lifecycle, relay, VM metrics |
+| `android/engine-client` | Kotlin engine protocol, backends, native broker |
+| `android/devd`, `android/devapi`, `dev/ctl` | Development control plane and laptop CLI |
+| `docs/design/0001-component-layout.md` | Current and planned component boundaries |
 
-## Building
-
-Everything builds in throwaway podman containers; the host needs only podman and git.
+## Build
 
 ```sh
-scripts/build dev          # unsigned dev APK (first run builds the container image)
-scripts/build devd         # the dev agent; `all` builds dev, prod and devd
-scripts/sign dev           # sign into dist/, verify the signer, run the release checks
-scripts/ctl --install      # veil-ctl into dist/ and ~/.local/bin
-scripts/podman-run cargo test --workspace
-scripts/podman-run cargo deny check
-scripts/podman-run ./android/gradlew -p android testDebugUnitTest ktfmtCheck
+scripts/build all           # app dev + prod, devd, .vm APK
+scripts/sign prod           # sign and verify the release APK
+scripts/sign dev            # dev APK, with DevHooks
+scripts/sign vm             # VM host APK
+scripts/sign devd           # development agent
+scripts/ctl --install       # veil-ctl into dist/ and ~/.local/bin
 ```
 
-`dev` and `prod` share the application ID and signing key, so either installs over the other
-(within Android's no-downgrade rule). Only `dev` carries the development control plane, and
-`scripts/check-release-apk.sh` fails any prod APK that contains it.
+`scripts/build` and `scripts/sign` run in the pinned build environment. Rust checks and Android
+tests are described in [docs/dev-control.md](docs/dev-control.md).
 
-## Driving a phone
+## Verify a release
 
-Dev builds are controlled from the laptop through a typed API (no shell),
-served by the separate dev agent devd and called with `veil-ctl`:
+Every release is signed with the pinned Veil key and carries checksums, third-party notices, an
+SPDX SBOM and GitHub attestations.
 
 ```sh
-veil-ctl -a PHONE:7390 pair              # once; approve on the phone
-veil-ctl update dist/veil-VERSION-dev.apk
-veil-ctl scenario connect-echo host=HOST user=USER password=PASSWORD
-veil-ctl logs engine -f
+sha256sum -c SHA256SUMS
+gh attestation verify <file> -R franticplant/veil-terminal
 ```
 
-Setup, scopes, the method list and the security model are described in
-[docs/dev-control.md](docs/dev-control.md).
+More: [component layout](docs/design/0001-component-layout.md),
+[guest decomposition and its security limits](docs/design/0005-guest-decomposition.md),
+[threat models](docs/security/0001-threat-models.md),
+[development control](docs/dev-control.md),
+[release notes](docs/release-notes/v0.1.0.md).
 
 ## License
 

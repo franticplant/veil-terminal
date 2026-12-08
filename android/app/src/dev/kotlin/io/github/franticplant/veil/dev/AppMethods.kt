@@ -27,6 +27,7 @@ import io.github.franticplant.veil.engine.proto.HostKeyDecision
 import io.github.franticplant.veil.engine.proto.LogLevel
 import io.github.franticplant.veil.engine.proto.SessionPhase
 import io.github.franticplant.veil.frontend.KeyEncoder
+import io.github.franticplant.veil.frontend.SshKeys
 import java.io.File
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.combine
@@ -38,7 +39,9 @@ import org.json.JSONObject
 
 /** The methods Veil's dev flavor implements. The dev agent adds its own and forwards these. */
 class AppMethods(private val app: VeilApplication) {
-    private val registry = app.sessions
+    private val registry
+        get() = app.sessions
+
     private val scenarios = Scenarios(app)
     val table = MethodTable()
 
@@ -371,7 +374,13 @@ class AppMethods(private val app: VeilApplication) {
             Json.prompt(pr)
         }
 
-        table.add(method("hostkeys.list", Scope.READ, "The engine's known_hosts entries.")) {
+        table.add(
+            method(
+                "hostkeys.list",
+                Scope.READ,
+                "Trusted host keys: the engine's known_hosts and the frontend's VM pins.",
+            )
+        ) {
             JSONArray().apply {
                 for (k in engine { registry.hostKeys() }) {
                     put(
@@ -476,6 +485,8 @@ class AppMethods(private val app: VeilApplication) {
                 str("startup", "Typed once the shell is open (e.g. tmux new -A -s main)."),
                 bool("reconnect", "Reconnect by itself when the connection drops."),
                 bool("allowClassicalKex", "Accept servers without post-quantum key exchange."),
+                str("jumpHost", "Optional SSH bastion host."),
+                int("jumpPort", "Jump host port (default 22).", min = 1, max = 65535),
             )
         ) { p ->
             val target =
@@ -491,7 +502,20 @@ class AppMethods(private val app: VeilApplication) {
                                 "give either profile, or host and user",
                             )
                         }
-                        Target(p.string("host"), p.intOr("port", 22), p.string("user"))
+                        Target(
+                            p.string("host"),
+                            p.intOr("port", 22),
+                            p.string("user"),
+                            jump =
+                                p.stringOr("jumpHost", "")
+                                    .takeIf { it.isNotBlank() }
+                                    ?.let {
+                                        io.github.franticplant.veil.engine.JumpHost(
+                                            it,
+                                            p.intOr("jumpPort", 22),
+                                        )
+                                    },
+                        )
                     }
                     .let { if (p.has("key")) it.copy(keyId = p.string("key")) else it }
                     .let { if (p.has("startup")) it.copy(startup = p.string("startup")) else it }
@@ -728,6 +752,8 @@ class AppMethods(private val app: VeilApplication) {
                 int("port", "Port (default 22).", min = 1, max = 65535),
                 str("user", "User name.", required = true),
                 str("key", "A key name (keys.list) to try before passwords."),
+                str("jumpHost", "Optional SSH bastion host."),
+                int("jumpPort", "Jump host port (default 22).", min = 1, max = 65535),
             )
         ) { p ->
             val label = p.string("label")
@@ -738,6 +764,15 @@ class AppMethods(private val app: VeilApplication) {
                     p.string("user"),
                     label,
                     p.stringOr("key", ""),
+                    jump =
+                        p.stringOr("jumpHost", "")
+                            .takeIf { it.isNotBlank() }
+                            ?.let {
+                                io.github.franticplant.veil.engine.JumpHost(
+                                    it,
+                                    p.intOr("jumpPort", 22),
+                                )
+                            },
                 )
             app.profiles.save(app.profiles.all.value.firstOrNull { it.label == label }, t)
             Json.target(t)
@@ -769,6 +804,7 @@ class AppMethods(private val app: VeilApplication) {
                 .put("publicKey", k.publicKey)
                 .put("fingerprint", k.fingerprint)
                 .put("security", k.security.name.lowercase())
+                .put("authPerUse", k.authPerUse)
 
         table.add(
             method(
@@ -784,10 +820,15 @@ class AppMethods(private val app: VeilApplication) {
             method(
                 "keys.create",
                 Scope.OPERATE,
-                "Creates an ECDSA P-256 key in Android Keystore (StrongBox when the phone has it).",
+                "Creates an ECDSA P-256 key in Android Keystore.",
                 true,
                 str("name", "1-40 letters, digits, '.', '_' or '-'.", required = true),
-                bool("strongBox", "Ask for StrongBox (default true; falls back to the TEE)."),
+                str(
+                    "where",
+                    "auto: StrongBox if available; strongbox: require it; tee: TEE only.",
+                    choices = listOf("auto", "strongbox", "tee"),
+                ),
+                bool("strongBox", "Legacy alias: false means tee."),
                 bool(
                     "whileUnlocked",
                     "Keystore refuses to use it while the phone is locked (default true).",
@@ -795,15 +836,33 @@ class AppMethods(private val app: VeilApplication) {
             )
         ) { p ->
             try {
+                val where =
+                    when (p.stringOr("where", "").lowercase()) {
+                        "strongbox" -> SshKeys.Where.STRONGBOX
+                        "tee" -> SshKeys.Where.TEE
+                        "auto" -> SshKeys.Where.AUTO
+                        else ->
+                            if (p.boolOr("strongBox", true))
+                                if (
+                                    app.packageManager.hasSystemFeature(
+                                        android.content.pm.PackageManager.FEATURE_STRONGBOX_KEYSTORE
+                                    )
+                                )
+                                    SshKeys.Where.STRONGBOX
+                                else SshKeys.Where.TEE
+                            else SshKeys.Where.TEE
+                    }
                 json(
                     app.sshKeys.create(
                         p.string("name"),
-                        p.boolOr("strongBox", true),
+                        where,
                         p.boolOr("whileUnlocked", true),
                     )
                 )
             } catch (e: IllegalArgumentException) {
                 throw ApiException(ErrorCode.INVALID_PARAMS, e.message ?: "invalid")
+            } catch (e: Exception) {
+                throw ApiException(ErrorCode.FAILED, e.message ?: "key generation failed")
             }
         }
         table.add(
@@ -839,6 +898,20 @@ class AppMethods(private val app: VeilApplication) {
                 org.json
                     .JSONArray()
                     .put(io.github.franticplant.veil.dev.api.ProcSelf.sample("veil-app"))
+            val host = runCatching { blocking(3_000) { registry.backendStats() } }.getOrNull()
+            if (host != null) {
+                processes.put(
+                    JSONObject()
+                        .put("name", "veil-vm")
+                        .put("pid", host.optLong("pid"))
+                        .put("uptimeMs", host.optLong("uptimeMs"))
+                        .put("cpuMs", host.optLong("cpuMs"))
+                        .put("rssKb", host.optLong("rssKb"))
+                        .put("pssKb", host.optLong("pssKb"))
+                        .put("threads", host.optInt("threads"))
+                        .put("fds", host.optInt("fds"))
+                )
+            }
             val sessions = org.json.JSONArray()
             val conn = registry.currentConnection
             if (conn != null) {
@@ -885,6 +958,7 @@ class AppMethods(private val app: VeilApplication) {
                 .put("engineBackend", registry.backendKind)
                 .put("processes", processes)
                 .put("sessions", sessions)
+                .put("vm", host ?: JSONObject.NULL)
                 .put(
                     "uidTraffic",
                     JSONObject()
@@ -901,6 +975,8 @@ class AppMethods(private val app: VeilApplication) {
             JSONObject()
                 .put("theme", v.theme)
                 .put("extraKeys", v.extraKeys)
+                .put("tabsOnTop", v.tabsOnTop)
+                .put("keysRows", v.keysRows)
                 .put("fullscreen", v.fullscreen)
                 .put("coverCutout", v.coverCutout)
                 .put("fontSizeSp", v.fontSizeSp.toDouble())
@@ -911,6 +987,8 @@ class AppMethods(private val app: VeilApplication) {
                 .put("bellFlash", v.bellFlash)
                 .put("keysWhileUnlocked", v.keysWhileUnlocked)
                 .put("engine", v.engine.name.lowercase())
+                .put("vmMemoryMiB", v.vmMemoryMiB)
+                .put("vmLayout", v.vmLayout.id)
 
         table.add(method("settings.get", Scope.READ, "The app's settings.")) {
             json(app.uiPrefs.values.value)
@@ -928,6 +1006,8 @@ class AppMethods(private val app: VeilApplication) {
                     choices = io.github.franticplant.veil.frontend.Palette.ALL.map { it.id },
                 ),
                 bool("extraKeys", "Show the keys bar."),
+                bool("tabsOnTop", "Keep a tab strip above the terminal."),
+                int("keysRows", "Rows in the keys bar (1 or 2).", min = 1, max = 2),
                 bool("fullscreen", "Fullscreen terminal."),
                 bool("coverCutout", "Fullscreen covers the notch."),
                 str(
@@ -943,8 +1023,19 @@ class AppMethods(private val app: VeilApplication) {
                 str(
                     "engine",
                     "Where the engine runs (next start): a native process, a Java service " +
-                        "process, or inside the app.",
-                    choices = listOf("native", "service", "local"),
+                        "process, inside the app, or the Microdroid VM.",
+                    choices = listOf("native", "service", "local", "vm"),
+                ),
+                int(
+                    "vmMemoryMiB",
+                    "Microdroid guest RAM in MiB (next start; default 128).",
+                    min = 32,
+                    max = 1024,
+                ),
+                str(
+                    "vmLayout",
+                    "Microdroid guest layout (next start): monolith, workers, or tenants.",
+                    choices = listOf("monolith", "workers", "tenants"),
                 ),
             )
         ) { p ->
@@ -952,6 +1043,8 @@ class AppMethods(private val app: VeilApplication) {
                 v.copy(
                     theme = p.stringOr("theme", v.theme),
                     extraKeys = p.boolOr("extraKeys", v.extraKeys),
+                    tabsOnTop = p.boolOr("tabsOnTop", v.tabsOnTop),
+                    keysRows = p.intOr("keysRows", v.keysRows).coerceIn(1, 2),
                     fullscreen = p.boolOr("fullscreen", v.fullscreen),
                     coverCutout = p.boolOr("coverCutout", v.coverCutout),
                     clipboard =
@@ -971,6 +1064,13 @@ class AppMethods(private val app: VeilApplication) {
                                 p.string("engine").uppercase()
                             )
                         else v.engine,
+                    vmMemoryMiB = p.intOr("vmMemoryMiB", v.vmMemoryMiB).coerceIn(32, 1024),
+                    vmLayout =
+                        if (p.has("vmLayout"))
+                            io.github.franticplant.veil.frontend.UiPrefs.VmLayout.entries.first {
+                                it.id == p.string("vmLayout")
+                            }
+                        else v.vmLayout,
                 )
             }
             json(app.uiPrefs.values.value)
@@ -992,6 +1092,21 @@ class AppMethods(private val app: VeilApplication) {
             val t0 = SystemClock.elapsedRealtimeNanos()
             engine { registry.connection().ping(t0) }
             JSONObject().put("engineVersion", registry.currentConnection?.hello?.engineVersion)
+        }
+
+        table.add(
+            method(
+                "engine.useNative",
+                Scope.LIFECYCLE,
+                "Explicitly switches this process to the native engine. Refuses if a live session " +
+                    "would be lost; persists native for the next process start.",
+                true,
+            )
+        ) {
+            if (!app.useNativeEngine()) {
+                throw ApiException(ErrorCode.FAILED, "close live sessions before switching")
+            }
+            JSONObject().put("engine", app.backendKind)
         }
 
         table.add(
