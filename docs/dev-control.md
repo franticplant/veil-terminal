@@ -338,6 +338,13 @@ veil-ctl call devd.smaps top=40    # devd's PSS by mapping (boot image, heap, na
 veil-ctl call devd.threads         # live threads with their stack tops
 ```
 
+`vm.stats` also includes a `lifecycle` summary with the latest VM callback,
+the last startup or payload failure, and whether guest output capture was
+requested. The summary and `vm.engineLog` are held in the VM host process and
+are lost if that process exits. Guest console output depends on diagnostics
+being enabled. The VM Host app's **Show engine diagnostics** button displays
+the same lifecycle summary and recent log.
+
 `veil-ctl top` shows the VM host as `veil-vm`; the guest engine appears as
 `veil-engine` with the PSS reported by the guest. The app, VM host and guest
 are separate processes, so the total is the sum of the rows, not the app row
