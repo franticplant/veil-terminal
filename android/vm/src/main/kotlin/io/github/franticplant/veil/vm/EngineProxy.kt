@@ -233,7 +233,9 @@ class EngineProxy(private val context: Context) {
             runCatching { fromApp.copyTo(toVm) }
                 .onSuccess { VmEngine.note("engine relay app-to-VM closed after $it bytes") }
                 .onFailure {
-                    VmEngine.note("engine relay app-to-VM failed: ${it.javaClass.simpleName}: ${it.message}")
+                    VmEngine.note(
+                        "engine relay app-to-VM failed: ${it.javaClass.simpleName}: ${it.message}"
+                    )
                 }
         }
             .apply { isDaemon = true }
@@ -241,7 +243,9 @@ class EngineProxy(private val context: Context) {
         runCatching { fromVm.copyTo(toApp) }
             .onSuccess { VmEngine.note("engine relay VM-to-app closed after $it bytes") }
             .onFailure {
-                VmEngine.note("engine relay VM-to-app failed: ${it.javaClass.simpleName}: ${it.message}")
+                VmEngine.note(
+                    "engine relay VM-to-app failed: ${it.javaClass.simpleName}: ${it.message}"
+                )
             }
         runCatching { upload.interrupt() }
     }

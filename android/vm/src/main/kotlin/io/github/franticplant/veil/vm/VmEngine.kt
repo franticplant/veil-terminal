@@ -182,7 +182,11 @@ object VmEngine {
                         "onPayloadStarted" -> event("payload started", "payload_started")
                         "onPayloadReady" -> event("payload ready", "payload_ready")
                         "onError" ->
-                            event("payload error: ${args?.drop(1)?.joinToString(" ")}", "failed", true)
+                            event(
+                                "payload error: ${args?.drop(1)?.joinToString(" ")}",
+                                "failed",
+                                true,
+                            )
                         "onPayloadFinished" -> {
                             val code = args?.getOrNull(1)
                             event("payload finished: $code", "finished", code != 0)
