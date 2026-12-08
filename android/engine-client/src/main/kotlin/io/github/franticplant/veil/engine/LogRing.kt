@@ -1,6 +1,9 @@
 package io.github.franticplant.veil.engine
 
 import android.util.Log
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 /** One app-side log entry. [sessionId] is 0 when it belongs to no session. */
 data class LogEntry(
@@ -17,8 +20,15 @@ data class LogEntry(
  * written to logcat. Messages must never contain secrets, typed input or screen content.
  *
  * It is handed to the code that logs; nothing reaches it through a global.
+ *
+ * When [persist] is given, every accepted entry is also handed to it, so diagnostics survive the
+ * process. [restoreFrom] refills the ring from that sink at startup.
  */
-class LogRing(private val capacity: Int = 4000, private val logcat: Boolean = true) {
+class LogRing(
+    private val capacity: Int = 4000,
+    private val logcat: Boolean = true,
+    private val persist: LogSink? = null,
+) {
     enum class Level {
         DEBUG,
         INFO,
@@ -28,14 +38,17 @@ class LogRing(private val capacity: Int = 4000, private val logcat: Boolean = tr
 
     private val entries = ArrayDeque<LogEntry>(capacity)
     private var nextSeq = 1L
+    private var restored = false
 
     fun log(level: Level, component: String, message: String, sessionId: Long = 0) {
         val msg = if (message.length > MAX_MESSAGE) message.take(MAX_MESSAGE) + "…" else message
         synchronized(this) {
             if (entries.size == capacity) entries.removeFirst()
-            entries.addLast(
+            val entry =
                 LogEntry(nextSeq++, System.currentTimeMillis(), level, component, sessionId, msg)
-            )
+            entries.addLast(entry)
+            // Appended under the lock so the sink sees entries in seq order.
+            persist?.append(LogJson.encode(entry))
         }
         if (logcat) {
             val tag = "Veil/$component"
@@ -89,7 +102,43 @@ class LogRing(private val capacity: Int = 4000, private val logcat: Boolean = tr
 
     data class Batch(val entries: List<LogEntry>, val nextSeq: Long, val dropped: Long)
 
+    /**
+     * The newest [maxLines] entries as plain text, oldest first, one
+     * `HH:mm:ss.SSS level component [sessionId] message` line each. Safe to paste into a bug report:
+     * the ring holds no secrets by contract.
+     */
+    fun exportText(maxLines: Int = 1000): String = synchronized(this) {
+        val from = (entries.size - maxLines).coerceAtLeast(0)
+        entries.drop(from).joinToString("\n") { e ->
+            "${timeFormat.format(Instant.ofEpochMilli(e.unixMs))} ${e.level} ${e.component}" +
+                " [${e.sessionId}] ${e.message}"
+        }
+    }
+
+    /**
+     * Refills the ring from [sink] with up to [maxLines] recent entries, keeping their original
+     * timestamps but giving them fresh, monotonically increasing seq numbers. One-shot: call it once
+     * at startup, before logging; later calls do nothing.
+     */
+    @Synchronized
+    fun restoreFrom(sink: LogSink, maxLines: Int = 500) {
+        if (restored) return
+        restored = true
+        val lines = try {
+            sink.tail(maxLines)
+        } catch (_: Exception) {
+            return
+        }
+        for (entry in lines.mapNotNull { LogJson.decode(it) }.takeLast(capacity)) {
+            if (entries.size == capacity) entries.removeFirst()
+            entries.addLast(entry.copy(seq = nextSeq++))
+        }
+    }
+
     companion object {
         const val MAX_MESSAGE = 1024
+
+        private val timeFormat: DateTimeFormatter =
+            DateTimeFormatter.ofPattern("HH:mm:ss.SSS").withZone(ZoneId.systemDefault())
     }
 }
