@@ -53,12 +53,14 @@ class MainActivity : Activity() {
                 text = "Copy output"
                 setOnClickListener { copyOutput() }
             }
-        statusButton = Button(this).apply {
-            text = "Show engine diagnostics"
-            setOnClickListener {
-                output.text = "VM lifecycle\n${VmEngine.diagnostics().toString(2)}\n\nRecent VM log\n${VmEngine.logText()}"
+        statusButton =
+            Button(this).apply {
+                text = "Show engine diagnostics"
+                setOnClickListener {
+                    output.text =
+                        "VM lifecycle\n${VmEngine.diagnostics().toString(2)}\n\nRecent VM log\n${VmEngine.logText()}"
+                }
             }
-        }
         val column =
             LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL

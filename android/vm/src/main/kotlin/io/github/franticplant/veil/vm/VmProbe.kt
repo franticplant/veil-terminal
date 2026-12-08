@@ -124,7 +124,12 @@ object VmProbe {
             }
             if (commands == "host.tenant-lab") {
                 return@synchronized try {
-                    descriptorLab(context, protected, "assets/tenant-lab.json", listOf(40500, 40501))
+                    descriptorLab(
+                        context,
+                        protected,
+                        "assets/tenant-lab.json",
+                        listOf(40500, 40501),
+                    )
                 } catch (e: Throwable) {
                     e.stackTraceToString()
                 }
@@ -221,24 +226,26 @@ object VmProbe {
                     null
                 },
             )
-        val callbackInstalled = try {
-            vmClass
-                .getMethod("setCallback", Executor::class.java, callbackClass)
-                .invoke(vm, executor, callback)
-            true
-        } catch (_: Throwable) {
-            // setCallback is optional on older builds; connectVsock retries below.
-            false
-        }
+        val callbackInstalled =
+            try {
+                vmClass
+                    .getMethod("setCallback", Executor::class.java, callbackClass)
+                    .invoke(vm, executor, callback)
+                true
+            } catch (_: Throwable) {
+                // setCallback is optional on older builds; connectVsock retries below.
+                false
+            }
         vmClass.getMethod("run").invoke(vm)
         val readyObserved = callbackInstalled && ready.await(10, TimeUnit.SECONDS)
         failure.get()?.let { throw IllegalStateException(it) }
         val created = Session(protected, managerClass, manager, vmClass, vm, executor)
-        created.readiness = when {
-            !callbackInstalled -> "callback unavailable"
-            readyObserved -> "payload ready"
-            else -> "no readiness callback in 10 s"
-        }
+        created.readiness =
+            when {
+                !callbackInstalled -> "callback unavailable"
+                readyObserved -> "payload ready"
+                else -> "no readiness callback in 10 s"
+            }
         session = created
         return created
     }
