@@ -1,5 +1,6 @@
 package io.github.franticplant.veil.frontend
 
+import io.github.franticplant.veil.engine.LogRing
 import io.github.franticplant.veil.engine.SessionRegistry
 
 /**
@@ -10,6 +11,8 @@ import io.github.franticplant.veil.engine.SessionRegistry
 interface EngineHost {
     /** The app's sessions; they outlive any screen. */
     val sessions: SessionRegistry
+    /** The app-side log, kept on disk so a failure survives the process that saw it. */
+    val log: LogRing
     /** Saved hosts, shared by every screen (and, in dev builds, the dev API). */
     val profiles: Profiles
     /** Recent connections, separate from saved hosts; grouped by endpoint. */
