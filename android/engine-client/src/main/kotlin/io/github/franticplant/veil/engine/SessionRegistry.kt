@@ -15,6 +15,7 @@ import io.github.franticplant.veil.engine.proto.HostKeyAnswer
 import io.github.franticplant.veil.engine.proto.HostKeyDecision
 import io.github.franticplant.veil.engine.proto.HostKeyEntry
 import io.github.franticplant.veil.engine.proto.HostKeyPrompt
+import io.github.franticplant.veil.engine.proto.HostKeyStatus
 import io.github.franticplant.veil.engine.proto.Input
 import io.github.franticplant.veil.engine.proto.ListHostKeys
 import io.github.franticplant.veil.engine.proto.LogBatch
@@ -38,6 +39,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /** Where a session connects. Holds no secrets. */
+/** One SSH bastion in front of the final target. */
+data class JumpHost(
+    val host: String,
+    val port: Int = 22,
+)
+
 /** Where a session connects, and with which key ([keyId], empty for none). Holds no secrets. */
 data class Target(
     val host: String,
@@ -51,6 +58,8 @@ data class Target(
     val autoReconnect: Boolean = false,
     /** Accept a classical key exchange from servers without a post-quantum one. */
     val allowClassicalKex: Boolean = false,
+    /** Optional SSH bastion. */
+    val jump: JumpHost? = null,
 ) {
     val displayName: String
         get() = label.ifEmpty { if (port == 22) "$username@$host" else "$username@$host:$port" }
@@ -70,10 +79,17 @@ class SessionRegistry(
     internal val log: LogRing = LogRing(),
     /** Signs logins for sessions with a key; null: keys are not offered. */
     private val signer: LoginSigner? = null,
+    /**
+     * Host-key pins held by the frontend. The VM payload cannot read Android storage, so it asks
+     * for every host key; this store answers known pins and records new ones on "remember".
+     */
+    private val knownHosts: KnownHostsStore? = null,
     /** The user's defaults, read at each use (they can change in settings). */
     private val policy: () -> SessionPolicy = { SessionPolicy() },
 ) {
     private val connectLock = Mutex()
+    /** Serialize preparation + OpenSession so broker handoffs cannot interleave. */
+    private val openLock = Mutex()
     @Volatile private var conn: EngineConnection? = null
     private val byId = ConcurrentHashMap<Long, Session>()
     private val _sessions = MutableStateFlow<List<Session>>(emptyList())
@@ -132,6 +148,9 @@ class SessionRegistry(
             .expect(EngineMsg.BodyCase.ENGINE_STATS)
             .engineStats
 
+    /** Counters from a supervising backend (the VM host), if it has any. */
+    suspend fun backendStats(): org.json.JSONObject? = backend.hostStats()
+
     suspend fun engineLogs(afterSeq: Long, max: Int, minLevel: LogLevel): LogBatch =
         connection()
             .request(
@@ -143,21 +162,121 @@ class SessionRegistry(
             .expect(EngineMsg.BodyCase.LOG_BATCH)
             .logBatch
 
-    suspend fun hostKeys(): List<HostKeyEntry> =
-        connection()
-            .request(ClientMsg.newBuilder().setListHostKeys(ListHostKeys.getDefaultInstance()))
-            .expect(EngineMsg.BodyCase.HOST_KEY_LIST)
-            .hostKeyList
-            .entriesList
+    /**
+     * Keys recorded by the engine plus pins remembered by the frontend. The two lists can overlap
+     * when native mode's known_hosts and the VM's frontend pins both hold a key.
+     */
+    suspend fun hostKeys(): List<HostKeyEntry> {
+        val engineEntries =
+            try {
+                // Do not boot a VM just to open the known-hosts screen. Native backends have no
+                // such cost, and listing their file is useful before the first session.
+                val connection =
+                    currentConnection ?: if (backend.kind == "vm") null else connection()
+                connection
+                    ?.request(
+                        ClientMsg.newBuilder().setListHostKeys(ListHostKeys.getDefaultInstance())
+                    )
+                    ?.expect(EngineMsg.BodyCase.HOST_KEY_LIST)
+                    ?.hostKeyList
+                    ?.entriesList
+                    .orEmpty()
+            } catch (e: Exception) {
+                log.warn("hostkeys", "could not list engine host keys: ${e.message}")
+                emptyList()
+            }
+        val frontend =
+            knownHosts?.list().orEmpty().map {
+                HostKeyEntry.newBuilder()
+                    .setHost(it.host)
+                    .setPort(it.port)
+                    .setAlgorithm(it.algorithm)
+                    .setFingerprint(it.fingerprint)
+                    .build()
+            }
+        return (engineEntries + frontend).distinctBy {
+            listOf(it.host, it.port, it.algorithm, it.fingerprint)
+        }
+    }
 
     suspend fun forgetHostKey(host: String, port: Int) {
-        connection()
-            .request(
-                ClientMsg.newBuilder()
-                    .setForgetHostKey(ForgetHostKey.newBuilder().setHost(host).setPort(port))
-            )
-            .expect(EngineMsg.BodyCase.ACK)
+        knownHosts?.forget(host, port)
+        try {
+            val connection = currentConnection ?: if (backend.kind == "vm") null else connection()
+            connection
+                ?.request(
+                    ClientMsg.newBuilder()
+                        .setForgetHostKey(ForgetHostKey.newBuilder().setHost(host).setPort(port))
+                )
+                ?.expect(EngineMsg.BodyCase.ACK)
+        } catch (e: Exception) {
+            log.warn("hostkeys", "forgot the frontend pin but not the engine key: ${e.message}")
+        }
         log.info("hostkeys", "forgot the key of $host:$port")
+    }
+
+    /**
+     * A host-key prompt from the engine. A pin the frontend already holds is answered without a
+     * dialog; a different key for the same host is refused, exactly as OpenSSH refuses a changed
+     * key. Only an unknown host reaches the UI.
+     */
+    private fun answerFromPins(session: Session, prompt: HostKeyPrompt) {
+        val store = knownHosts
+        if (store == null || prompt.status != HostKeyStatus.HOST_KEY_STATUS_UNKNOWN) {
+            session.onPrompt(Prompt.HostKey(prompt))
+            return
+        }
+        when (
+            val check = store.check(prompt.host, prompt.port, prompt.algorithm, prompt.fingerprint)
+        ) {
+            is KnownHostsStore.Check.Known -> {
+                log.info(
+                    "hostkeys",
+                    "known ${prompt.algorithm} ${prompt.fingerprint} for ${prompt.host}:${prompt.port}",
+                    session.id,
+                )
+                session.sendHostKeyAnswer(prompt, HostKeyDecision.HOST_KEY_DECISION_ACCEPT_ONCE)
+            }
+            is KnownHostsStore.Check.Changed -> {
+                log.warn(
+                    "hostkeys",
+                    "HOST KEY CHANGED for ${prompt.host}:${prompt.port}: recorded ${check.pin.algorithm} " +
+                        "${check.pin.fingerprint}, server presented ${prompt.algorithm} " +
+                        "${prompt.fingerprint}; refusing. Forget it in Known hosts only if you know " +
+                        "why it changed.",
+                    session.id,
+                )
+                session.sendHostKeyAnswer(prompt, HostKeyDecision.HOST_KEY_DECISION_REJECT)
+            }
+            KnownHostsStore.Check.Unknown -> session.onPrompt(Prompt.HostKey(prompt))
+        }
+    }
+
+    /** Applies "remember" locally before forwarding the decision to the engine. */
+    internal fun answerHostKey(
+        session: Session,
+        prompt: HostKeyPrompt,
+        decision: HostKeyDecision,
+    ) {
+        if (decision == HostKeyDecision.HOST_KEY_DECISION_ACCEPT_AND_REMEMBER) {
+            knownHosts?.let {
+                try {
+                    it.remember(
+                        prompt.host,
+                        prompt.port,
+                        prompt.algorithm,
+                        prompt.fingerprint,
+                    )
+                } catch (e: Exception) {
+                    log.warn(
+                        "hostkeys",
+                        "could not remember ${prompt.host}:${prompt.port}: ${e.message}",
+                        session.id,
+                    )
+                }
+            }
+        }
+        session.sendHostKeyAnswer(prompt, decision)
     }
 
     /** The session with [id], if this registry knows it. */
@@ -214,26 +333,55 @@ class SessionRegistry(
         }
     }
 
-    private suspend fun openOnce(target: Target, cols: Int, rows: Int): Session {
+    private suspend fun openOnce(target: Target, cols: Int, rows: Int): Session =
+        openLock.withLock {
+            openOnceLocked(target, cols, rows)
+        }
+
+    private suspend fun openOnceLocked(target: Target, cols: Int, rows: Int): Session {
         val c = connection()
+        val first = target.jump ?: JumpHost(target.host, target.port)
+        val connectionId = backend.prepare(first.host, first.port)
         val reply =
-            c.request(
-                ClientMsg.newBuilder()
-                    .setOpenSession(
-                        OpenSession.newBuilder()
-                            .setHost(target.host)
-                            .setPort(target.port)
-                            .setUsername(target.username)
-                            .setSize(TermSize.newBuilder().setCols(cols).setRows(rows))
-                            .addAllPublicKeys(publicKeysFor(target))
-                            .setAllowClassicalKex(
-                                target.allowClassicalKex || !policy().requirePostQuantum
-                            )
-                    )
-            )
-        val id = reply.expect(EngineMsg.BodyCase.SESSION_OPENED).sessionOpened.sessionId
+            try {
+                c.request(
+                    ClientMsg.newBuilder()
+                        .setOpenSession(
+                            OpenSession.newBuilder()
+                                .setHost(target.host)
+                                .setPort(target.port)
+                                .setUsername(target.username)
+                                .setConnectionId(connectionId ?: 0L)
+                                .apply {
+                                    target.jump?.let { jump ->
+                                        setJump(
+                                            io.github.franticplant.veil.engine.proto.JumpHost
+                                                .newBuilder()
+                                                .setHost(jump.host)
+                                                .setPort(jump.port)
+                                        )
+                                    }
+                                }
+                                .setSize(TermSize.newBuilder().setCols(cols).setRows(rows))
+                                .addAllPublicKeys(publicKeysFor(target))
+                                .setAllowClassicalKex(
+                                    target.allowClassicalKex || !policy().requirePostQuantum
+                                )
+                        )
+                )
+            } catch (e: Exception) {
+                releaseConnection(connectionId)
+                throw e
+            }
+        val id =
+            try {
+                reply.expect(EngineMsg.BodyCase.SESSION_OPENED).sessionOpened.sessionId
+            } catch (e: Exception) {
+                releaseConnection(connectionId)
+                throw e
+            }
         log.info("session", "opened ${target.displayName} (${cols}x$rows)", id)
-        val session = Session(id, target, c, this)
+        val session = Session(id, target, c, this, connectionId)
         if (target.startup.isNotBlank()) {
             scope.launch {
                 val st =
@@ -261,6 +409,26 @@ class SessionRegistry(
 
     /** Answers a sign request with the session's key, off the caller's thread. */
     private fun sign(session: Session, req: io.github.franticplant.veil.engine.proto.SignRequest) {
+        // The guest worker supplies these labels. Refuse a request that does not
+        // belong to this session's target, even if a compromised worker lies
+        // about the host, port or user. The signature itself is still checked
+        // against the SSH userauth bytes by the signer.
+        val expectedPorts = buildSet {
+            add(session.target.host to session.target.port)
+            session.target.jump?.let { add(it.host to it.port) }
+        }
+        if (
+            (req.host to req.port.toInt()) !in expectedPorts ||
+                req.username != session.target.username
+        ) {
+            log.warn(
+                "session",
+                "sign request does not match the session target; refused",
+                session.id,
+            )
+            session.answerSign(req, null)
+            return
+        }
         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val sig =
                 try {
@@ -297,8 +465,13 @@ class SessionRegistry(
                     msg.sessionState.detail,
                     if (msg.sessionState.hasSecurity()) msg.sessionState.security else null,
                 )
-            EngineMsg.BodyCase.HOST_KEY_PROMPT ->
-                byId[msg.hostKeyPrompt.sessionId]?.onPrompt(Prompt.HostKey(msg.hostKeyPrompt))
+            EngineMsg.BodyCase.HOST_KEY_PROMPT -> {
+                val prompt = msg.hostKeyPrompt
+                val session = byId[prompt.sessionId]
+                if (session != null) {
+                    answerFromPins(session, prompt)
+                }
+            }
             EngineMsg.BodyCase.AUTH_PROMPT ->
                 byId[msg.authPrompt.sessionId]?.onPrompt(Prompt.Auth(msg.authPrompt))
             EngineMsg.BodyCase.FRAME -> byId[msg.frame.sessionId]?.onFrame(msg.frame)
@@ -315,6 +488,12 @@ class SessionRegistry(
 
     internal fun launch(block: suspend CoroutineScope.() -> Unit) {
         scope.launch(block = block)
+    }
+
+    /** Releases a backend connection after its session has closed. */
+    internal fun releaseConnection(connectionId: Long?) {
+        if (connectionId == null) return
+        scope.launch { runCatching { backend.closeConnection(connectionId) } }
     }
 }
 
@@ -388,6 +567,7 @@ internal constructor(
     val target: Target,
     private val conn: EngineConnection,
     private val registry: SessionRegistry,
+    private val connectionId: Long? = null,
 ) {
     private val _status = MutableStateFlow(SessionStatus(SessionPhase.SESSION_PHASE_CONNECTING))
     private val _prompt = MutableStateFlow<Prompt?>(null)
@@ -453,6 +633,11 @@ internal constructor(
     }
 
     fun answerHostKey(prompt: HostKeyPrompt, decision: HostKeyDecision) {
+        registry.answerHostKey(this, prompt, decision)
+    }
+
+    /** Sends the final decision; [answerHostKey] applies the frontend pin first. */
+    internal fun sendHostKeyAnswer(prompt: HostKeyPrompt, decision: HostKeyDecision) {
         _prompt.compareAndSet(Prompt.HostKey(prompt), null)
         send(
             ClientMsg.newBuilder()
@@ -547,8 +732,11 @@ internal constructor(
         }
         _status.value = SessionStatus(phase, detail, security ?: _status.value.security)
         // Requests already queued still go out; nothing new is accepted.
-        if (phase == SessionPhase.SESSION_PHASE_CLOSED) outbox.close()
-        if (phase == SessionPhase.SESSION_PHASE_CLOSED) _prompt.value = null
+        if (phase == SessionPhase.SESSION_PHASE_CLOSED) {
+            outbox.close()
+            _prompt.value = null
+            registry.releaseConnection(connectionId)
+        }
     }
 
     internal fun onPrompt(p: Prompt) {

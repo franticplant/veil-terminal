@@ -1,15 +1,17 @@
-# Builds the signed prod APK from a v* tag, attests it (SLSA build provenance
-# and an SPDX SBOM, via Sigstore) and publishes it as a GitHub release. Anyone
-# can check a download with:
+# Builds every target from a v* tag, signs the APKs, attests all files (SLSA
+# build provenance and an SPDX SBOM, via Sigstore) and publishes them as a
+# GitHub release. Anyone can check a download with:
 #   gh attestation verify <file> -R franticplant/veil-terminal
 #   sha256sum -c SHA256SUMS
 #
-# Only the prod APK is published. Dev Veil and devd are development tools: CI
-# signs them for pushes to main (ci.yml) and keeps them as workflow artifacts,
-# never as release assets.
+# Targets: Veil (prod), Veil dev (with the development control plane), devd
+# (the dev agent) and veil-ctl (its laptop CLI, static x86_64 Linux). Each
+# comes with its third-party notices. The release notes say which is for whom:
+# dev Veil and devd are development tools, not for everyday use.
 #
 # Triggered by pushing a tag like v0.1.0, or manually for an existing tag.
-# Tags with a suffix (v0.1.0-rc1) and every v0.x release are pre-releases.
+# The tag decides: vX.Y.Z is a full release (shown as latest); a tag with a
+# suffix (v0.1.1-pre.1, v0.2.0-rc1) is a pre-release.
 # The versionName is the tag without its "v"; scripts/build refuses a dirty
 # tree or a HEAD other than the tag's commit.
 #
@@ -45,9 +47,6 @@ concurrency:
 
 env:
   TAG: ${{ inputs.tag || github.ref_name }}
-  # Plain directories instead of podman volumes. A release starts from empty
-  # caches: nothing from earlier runs goes into what we ship.
-  VEIL_CACHE_DIR: ${{ github.workspace }}/../veil-cache
 
 jobs:
   build:
@@ -83,19 +82,31 @@ jobs:
       - id: head
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - uses: ./.github/actions/build-image
+      # The pinned toolchain, without build caches: nothing from earlier runs
+      # goes into what we ship.
+      - uses: ./.github/actions/setup-build
+        with:
+          cache: "false"
+          musl: "true"
 
       - name: Rust tests
-        run: scripts/podman-run cargo test --workspace --locked
+        run: scripts/run cargo test --workspace --locked
       - name: Dependency licenses and advisories
-        run: scripts/podman-run cargo deny --locked check
+        run: scripts/run cargo deny --locked check
 
-      - name: Build prod APK (unsigned)
+      - name: Build APKs (unsigned; signed below)
         env:
           VEIL_RELEASE_TAG: ${{ env.TAG }}
-        run: scripts/build prod
-      - name: Release check (no dev pieces)
-        run: scripts/podman-run --offline scripts/check-release-apk.sh android/app/build/outputs/apk/prod/release/app-prod-release-unsigned.apk
+        run: scripts/build all
+      - name: Release check (prod carries no dev pieces)
+        run: scripts/run --offline scripts/check-release-apk.sh android/app/build/outputs/apk/prod/release/app-prod-release-unsigned.apk
+      - name: Release check, inverted (dev must still be recognised)
+        run: scripts/run --offline scripts/check-release-apk.sh --expect-dev android/app/build/outputs/apk/dev/release/app-dev-release-unsigned.apk
+      - name: Build veil-ctl
+        run: |
+          scripts/ctl
+          mv dist/veil-ctl "dist/veil-ctl-$TAG-linux-x86_64"
+          mv dist/veil-ctl-third-party-notices.txt "dist/veil-ctl-$TAG-third-party-notices.txt"
 
       # scripts/sign checks the pinned certificate digest and runs the release
       # check again on the signed APK.
@@ -112,14 +123,27 @@ jobs:
           umask 077
           printf '%s' "$VEIL_KEYSTORE_BASE64" | base64 -d > "$VEIL_KEYSTORE"
           scripts/sign prod
+          scripts/sign dev
+          scripts/sign devd
+          scripts/sign vm
       - name: Remove keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/veil-release.p12"
 
+      # The notices inside each APK, also as a file of their own.
+      - name: Third-party notices
+        run: |
+          for apk in dist/*.apk; do
+            out="${apk%.apk}-third-party-notices.txt"
+            unzip -p "$apk" assets/third_party_notices.txt > "$out"
+            test -s "$out"
+          done
+
       - name: Checksums
         run: |
           cp "$RUNNER_TEMP/sbom.spdx.json" "dist/veil-$TAG.spdx.json"
-          (cd dist && sha256sum * | grep -v SHA256SUMS > SHA256SUMS)
+          (cd dist && rm -f SHA256SUMS && sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS")
+          mv "$RUNNER_TEMP/SHA256SUMS" dist/SHA256SUMS
           cat dist/SHA256SUMS
 
       - name: Attest build provenance
@@ -148,7 +172,30 @@ jobs:
     permissions:
       contents: write
       attestations: read
+      actions: read # CI's result for the tagged commit
     steps:
+      # The release runs its own Rust tests and release checks, but not CI's
+      # Kotlin tests and lint: publish only a commit CI passed. When the tag
+      # and main are pushed together, CI is still running; wait for it.
+      - name: Require CI to have passed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ needs.build.outputs.sha }}
+        run: |
+          for _ in $(seq 1 60); do
+            result=$(gh run list -w CI -c "$SHA" -e push -L 1 --json status,conclusion \
+              --jq '.[0] | "\(.status) \(.conclusion)"')
+            echo "CI on $SHA: ${result:-no run yet}"
+            case "$result" in
+              "completed success") exit 0 ;;
+              completed*) echo "::error::CI did not pass on $SHA; not publishing"; exit 1 ;;
+            esac
+            sleep 30
+          done
+          echo "::error::CI on $SHA did not finish in 30 minutes; not publishing"
+          exit 1
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.TAG }}
@@ -198,7 +245,7 @@ jobs:
           BUILD_SHA: ${{ needs.build.outputs.sha }}
         run: |
           prerelease=""
-          if [[ "$TAG" == *-* || "$TAG" == v0.* ]]; then prerelease="--prerelease"; fi
+          if [[ "$TAG" == *-* ]]; then prerelease="--prerelease"; else prerelease="--latest"; fi
           notes="$RUNNER_TEMP/notes.md"
           if [[ -f "docs/release-notes/$TAG.md" ]]; then
             cp "docs/release-notes/$TAG.md" "$notes"
@@ -208,7 +255,22 @@ jobs:
             generate="--generate-notes"
           fi
           cert=$(tr -d '[:space:]' < dev/signing/veil-release-cert.sha256)
+          v=${TAG#v}
           {
+            echo
+            echo "### Files"
+            echo
+            echo "| File | What it is |"
+            echo "|---|---|"
+            echo "| \`veil-$v.apk\` | **Veil.** Install this one. |"
+            echo "| \`veil-$v-dev.apk\` | Veil with the development control plane (DevHooks), for development with devd. Same app and key: installs over Veil, and back. |"
+            echo "| \`veil-devd-$v.apk\` | devd, the development agent: remote control of Veil over tether or tailnet, with pairing. For development only. |"
+            echo "| \`veil-vm-$v.apk\` | Veil VM host: the optional Microdroid engine host. It does not require network access and holds the AVF permissions. |"
+            echo "| \`veil-ctl-$TAG-linux-x86_64\` | veil-ctl, the laptop CLI for devd. Static; any x86_64 Linux. |"
+            echo "| \`*-third-party-notices.txt\` | Third-party licenses of each of the above (also inside each APK). |"
+            echo "| \`*.idsig\` | APK signature scheme v4 files, for incremental install. |"
+            echo "| \`veil-$TAG.spdx.json\` | SBOM (SPDX). |"
+            echo "| \`SHA256SUMS\` | Checksums of every file. |"
             echo
             echo "---"
             echo "Built by [this run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) from \`$BUILD_SHA\`."

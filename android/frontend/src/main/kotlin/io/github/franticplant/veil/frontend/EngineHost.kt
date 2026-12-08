@@ -12,6 +12,8 @@ interface EngineHost {
     val sessions: SessionRegistry
     /** Saved hosts, shared by every screen (and, in dev builds, the dev API). */
     val profiles: Profiles
+    /** Recent connections, separate from saved hosts; grouped by endpoint. */
+    val history: History
     /** SSH keys in Android Keystore; also the sessions' login signer. */
     val sshKeys: SshKeys
     /** Terminal screen preferences, shared by every screen. */
@@ -19,6 +21,12 @@ interface EngineHost {
     val buildInfo: BuildInfo
     /** Where sessions run, for display ("local", later "vm"). */
     val backendKind: String
+
+    /**
+     * Explicitly switches this process to the native engine after a VM failure. Returns false when
+     * a live session would be lost or the switch is not possible.
+     */
+    fun useNativeEngine(): Boolean
 }
 
 /** Shown to the user; [devTools] builds carry the development control plane. */
