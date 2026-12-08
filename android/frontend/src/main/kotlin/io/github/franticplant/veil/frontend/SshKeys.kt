@@ -9,6 +9,7 @@ import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
 import io.github.franticplant.veil.engine.LogRing
 import io.github.franticplant.veil.engine.LoginSigner
+import io.github.franticplant.veil.engine.SignRequestCheck
 import io.github.franticplant.veil.engine.SshUserauth
 import io.github.franticplant.veil.engine.proto.SignRequest
 import java.security.KeyFactory
@@ -29,7 +30,7 @@ import kotlinx.coroutines.flow.StateFlow
 /**
  * SSH keys in Android Keystore: ECDSA P-256 (StrongBox has no Ed25519), in StrongBox when the
  * device has it, else the TEE. Private keys never leave Keystore; this class only asks it to sign,
- * and only logins ([SshUserauth.check]).
+ * and only logins ([SignRequestCheck.check]).
  *
  * This is the v0.x stand-in for the design's Vault: the same [LoginSigner] boundary, implemented in
  * the app's process for now. Every new key requires strong-biometric authentication for each
@@ -139,14 +140,22 @@ class SshKeys(private val log: LogRing) : LoginSigner {
 
     override fun sign(keyId: String, user: String, request: SignRequest): ByteArray? {
         val key = _keys.value.firstOrNull { it.name == keyId } ?: return null
+        val checked =
+            when (val result = SignRequestCheck.check(request)) {
+                is SignRequestCheck.Ok -> result
+                is SignRequestCheck.Mismatch -> {
+                    log.warn("keys", "sign request refused: ${result.reason}")
+                    return null
+                }
+            }
+        if (request.username != user) {
+            log.warn("keys", "sign request for another user; refused")
+            return null
+        }
         val blob = SshUserauth.blobOf(key.publicKey)
         // Sign a login for this user with this key, and nothing else.
         if (!SshUserauth.blobOf(request.publicKey).contentEquals(blob)) {
             log.warn("keys", "sign request for another key; refused")
-            return null
-        }
-        if (!SshUserauth.check(request.data.toByteArray(), user, blob)) {
-            log.warn("keys", "sign request is not a login for '$user' with '$keyId'; refused")
             return null
         }
         if (!key.authPerUse) {
@@ -164,7 +173,7 @@ class SshKeys(private val log: LogRing) : LoginSigner {
                 log.warn("keys", "cannot prepare '$keyId' for signing: ${e.message}")
                 return null
             }
-        val authorized = authorizeSignature(signature, keyId, user, request) ?: return null
+        val authorized = authorizeSignature(signature, keyId, user, request, checked) ?: return null
         val der =
             try {
                 authorized.update(request.data.toByteArray())
@@ -186,12 +195,17 @@ class SshKeys(private val log: LogRing) : LoginSigner {
         keyId: String,
         user: String,
         request: SignRequest,
+        checked: SignRequestCheck.Ok,
     ): Signature? {
         val activity = MainActivity.current
         if (activity == null) {
             log.warn("keys", "no foreground activity for biometric signing")
             return null
         }
+        val subtitle =
+            "$user@${request.host}:${request.port} \u00b7 $keyId" +
+                " \u00b7 ${checked.algorithm}" +
+                (checked.fingerprint?.let { " \u00b7 $it" } ?: "")
         val latch = CountDownLatch(1)
         val result = AtomicReference<Signature?>(null)
         val failure = AtomicReference<String?>(null)
@@ -219,7 +233,7 @@ class SshKeys(private val log: LogRing) : LoginSigner {
             try {
                 BiometricPrompt.Builder(activity)
                     .setTitle("Authorize SSH login")
-                    .setSubtitle("$user@${request.host}:${request.port} \u00b7 $keyId")
+                    .setSubtitle(subtitle)
                     .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
                     .setNegativeButton("Cancel", activity.mainExecutor) { _, _ ->
                         failure.set("cancelled")

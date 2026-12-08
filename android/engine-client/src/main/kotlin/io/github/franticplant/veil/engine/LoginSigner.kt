@@ -9,7 +9,7 @@ import java.util.Base64
 /**
  * Signs SSH logins with keys the engine never sees. The engine asks through a SignRequest; the
  * signer checks that the bytes really are a publickey login for the expected user and key
- * ([SshUserauth.check]) and signs only then.
+ * ([SignRequestCheck.check]) and signs only then.
  */
 interface LoginSigner {
     /**
