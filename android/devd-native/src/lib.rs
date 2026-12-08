@@ -353,6 +353,9 @@ pub extern "system" fn Java_io_github_franticplant_veil_devd_DevdNative_start<'c
                 vm: env.get_java_vm()?,
                 obj: env.new_global_ref(callback)?,
             });
+            // Match the existing control-client provider until both peers can
+            // migrate to a post-quantum TLS provider together.
+            #[allow(deprecated)]
             let provider = Arc::new(rustls::crypto::ring::default_provider());
             let key = Arc::new(CertifiedKey::new(
                 vec![CertificateDer::from(cert)],
