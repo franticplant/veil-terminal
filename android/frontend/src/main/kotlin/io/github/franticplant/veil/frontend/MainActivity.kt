@@ -1083,6 +1083,7 @@ private fun ProfileDialog(
 
 // ---- Terminal -----------------------------------------------------------
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun TerminalScreen(
     session: Session,
@@ -1260,7 +1261,7 @@ private fun TerminalScreen(
         if (showBar) {
             if (ui.tabsOnTop) {
                 SessionTabs(
-                    sessions = ordered,
+                    sessions = sessions,
                     current = session,
                     modifier =
                         Modifier.align(Alignment.TopStart)
