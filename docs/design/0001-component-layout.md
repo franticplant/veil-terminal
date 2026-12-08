@@ -21,7 +21,7 @@ itself does not change.
 | `core/obs` | Log ring, counters | Engine | Every component, exposed over its protocol |
 | `core/caps` | `Dialer`, `HostKeyStore` (traits) | Engine; frontend pins are the host-key authority | Traits in the guest; the implementations are Android brokers |
 | `guest/engine-host` | `serve()`: one engine on one stream | Shipped in the APK as `libveil_engine_host.so`, run by `HostBackend` over stdio | The Microdroid payload's core (vsock) |
-| `guest/vm-engine` | Microdroid payload: engine protocol on 5000 and host broker on 5001 | `.vm` APK payload | The protected guest; this is the stable Monolith layout |
+| `guest/vm-engine` | Microdroid payload: engine protocol on 40500 and host broker on 40501 | `.vm` APK payload | The protected guest; this is the stable Monolith layout |
 | `guest/vm-engine-workers` | Experimental same-VM layout: supervisor, broker process, spawner and per-session workers | `.vm` APK payload | The protected guest; session-scoped channels and supervisor-enforced authority gates, with the same UID/domain |
 | `android/jni` | Byte pipe into the engine | App process (the "in app" and "service" backends) | Local fallback only |
 | `android/engine-client` | `EngineConnection`, `SessionRegistry`, `ScreenModel`, `LoginSigner`, `NativePipe`, `StreamPipe`, `VmBackend`, `NetBroker`, backends | App | App: coordinator and broker |
@@ -53,7 +53,7 @@ itself does not change.
 - **Network.** The engine asks a `Dialer`. Native mode dials directly;
   VM mode uses `NetBroker` (a native process in the main APK) to dial the
   SSH endpoint and passes the connected fd to `.vm`, which relays it to the
-  guest broker on vsock 5001. Later the Network Broker package owns the
+  guest broker on vsock 40501. Later the Network Broker package owns the
   `INTERNET` permission and the same broker contract.
 - **Host keys.** The engine asks a `HostKeyStore`. The frontend pin store is
   authoritative for native and VM sessions; the guest always asks and the
@@ -74,9 +74,9 @@ itself does not change.
 2. **Brokered network.** Implement `Dialer` over a request to the app (or
    the Network Broker), which returns a connected stream.
 3. **The VM. Shipped in `v0.1.0`.** The `<base>.vm` package boots a
-   Microdroid payload running `serve()` on vsock 5000; the app's `VmBackend`
+   Microdroid payload running `serve()` on vsock 40500; the app's `VmBackend`
    gets the vsock fd from AVF. A separate host broker relays network streams
-   over vsock 5001. `.vm` has AVF permissions, no `INTERNET` and no keys.
+   over vsock 40501. `.vm` has AVF permissions, no `INTERNET` and no keys.
 4. **Guest roles. In progress.** The experimental Workers layout in
    `v0.1.0` splits the guest into a supervisor, a separate broker process, a
    single-threaded spawner, and one worker per SSH session. These process

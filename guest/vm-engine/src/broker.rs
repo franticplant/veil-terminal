@@ -1,7 +1,7 @@
 //! The guest half of the host network broker.
 //!
 //! The engine never dials the network in the VM. It accepts a preconnected
-//! stream from the VM host on vsock port 5001; the host has already dialed the
+//! stream from the VM host on vsock port 40501; the host has already dialed the
 //! real SSH endpoint and relays bytes between TCP and this socket.
 
 #![allow(unsafe_code)]
@@ -341,7 +341,7 @@ fn read_line(file: &mut File) -> io::Result<String> {
 /// `AsyncFd` on this kernel worked only in fits: server packets could sit
 /// unread until a client keepalive woke the socket. Two blocking pumps, one
 /// per direction, remove that dependency and mirror the blocking reader and
-/// writer the engine protocol already uses on vsock port 5000.
+/// writer the engine protocol already uses on vsock port 40500.
 struct BrokeredStream {
     incoming: mpsc::Receiver<io::Result<Vec<u8>>>,
     buffered: Vec<u8>,

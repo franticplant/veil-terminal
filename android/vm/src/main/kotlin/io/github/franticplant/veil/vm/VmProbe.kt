@@ -22,7 +22,7 @@ import java.util.concurrent.atomic.AtomicReference
  * other commands through the dev control plane without rebuilding the payload each time.
  */
 object VmProbe {
-    private const val PORT = 5000
+    private const val PORT = 40500
     private const val VM_NAME = "veil-probe"
     private const val END = "\n__VEIL_PROBE_END__\n"
     private val lock = Any()
@@ -35,7 +35,9 @@ object VmProbe {
         val vmClass: Class<*>,
         val vm: Any,
         val executor: ExecutorService,
-    )
+    ) {
+        var readiness: String = "not observed"
+    }
 
     fun dump(context: Context): String {
         val out = StringBuilder()
@@ -115,14 +117,14 @@ object VmProbe {
             }
             if (commands == "host.tenant-lab-one") {
                 return@synchronized try {
-                    descriptorLab(context, protected, "assets/tenant-lab-one.json", listOf(5000))
+                    descriptorLab(context, protected, "assets/tenant-lab-one.json", listOf(40500))
                 } catch (e: Throwable) {
                     e.stackTraceToString()
                 }
             }
             if (commands == "host.tenant-lab") {
                 return@synchronized try {
-                    descriptorLab(context, protected, "assets/tenant-lab.json", listOf(5000, 5001))
+                    descriptorLab(context, protected, "assets/tenant-lab.json", listOf(40500, 40501))
                 } catch (e: Throwable) {
                     e.stackTraceToString()
                 }
@@ -219,17 +221,24 @@ object VmProbe {
                     null
                 },
             )
-        try {
+        val callbackInstalled = try {
             vmClass
                 .getMethod("setCallback", Executor::class.java, callbackClass)
                 .invoke(vm, executor, callback)
+            true
         } catch (_: Throwable) {
             // setCallback is optional on older builds; connectVsock retries below.
+            false
         }
         vmClass.getMethod("run").invoke(vm)
-        ready.await(10, TimeUnit.SECONDS)
+        val readyObserved = callbackInstalled && ready.await(10, TimeUnit.SECONDS)
         failure.get()?.let { throw IllegalStateException(it) }
         val created = Session(protected, managerClass, manager, vmClass, vm, executor)
+        created.readiness = when {
+            !callbackInstalled -> "callback unavailable"
+            readyObserved -> "payload ready"
+            else -> "no readiness callback in 10 s"
+        }
         session = created
         return created
     }
@@ -337,7 +346,7 @@ object VmProbe {
                     val one =
                         sendPort(
                             session,
-                            5000,
+                            40500,
                             "kill ${pids[1]} 0\n" +
                                 "kill ${pids[1]} 10\n" +
                                 "kill ${pids[1]} 18\n" +
@@ -349,7 +358,7 @@ object VmProbe {
                     val two =
                         sendPort(
                             session,
-                            5001,
+                            40501,
                             "kill ${pids[0]} 0\n" +
                                 "kill ${pids[0]} 10\n" +
                                 "kill ${pids[0]} 18\n" +
@@ -407,7 +416,7 @@ object VmProbe {
                     }
                 }
             } catch (e: Throwable) {
-                last = e
+                last = (e as? java.lang.reflect.InvocationTargetException)?.targetException ?: e
                 try {
                     Thread.sleep(200)
                 } catch (_: InterruptedException) {
@@ -415,7 +424,10 @@ object VmProbe {
                 }
             }
         }
-        throw IllegalStateException("vsock $port: ${last?.javaClass?.simpleName}: ${last?.message}")
+        throw IllegalStateException(
+            "vsock $port (${s.readiness}): ${last?.javaClass?.simpleName}: ${last?.message}",
+            last,
+        )
     }
 
     private fun send(s: Session, script: String): String = sendPort(s, PORT, script)
@@ -453,7 +465,7 @@ object VmProbe {
         builderClass
             .getMethod("setPayloadBinaryName", String::class.java)
             .invoke(builder, "libveil_vm_probe.so")
-        optionalLong(builderClass, builder, "setMemoryBytes", 256L * 1024 * 1024)
+        optionalLong(builderClass, builder, "setMemoryBytes", 128L * 1024 * 1024)
         optionalInt(builderClass, builder, "setCpuTopology", 0)
         optional(builderClass, builder, "setShouldUseHugepages", true)
         optional(builderClass, builder, "setShouldBoostUclamp", true)

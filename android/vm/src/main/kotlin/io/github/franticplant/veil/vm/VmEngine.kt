@@ -7,6 +7,8 @@ import java.io.InputStream
 import java.lang.reflect.Proxy
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import org.json.JSONObject
 
 /**
  * Starts the fixed Microdroid engine payload and returns the connected vsock stream. The AVF
@@ -15,22 +17,45 @@ import java.util.concurrent.TimeUnit
  */
 object VmEngine {
     private const val NAME = "veil-engine"
-    private const val PORT = 5000L
+    // Microdroid's GuestAgent uses port 5000 on current Android builds.
+    private const val PORT = 40500L
     private val lock = Any()
 
     @Volatile private var lastLog = ""
     @Volatile private var notes = ""
+    @Volatile private var phase = "idle"
+    @Volatile private var lastEvent = ""
+    @Volatile private var lastFailure = ""
+    @Volatile private var outputCaptured = false
+    private val generation = AtomicLong()
+
+    fun diagnostics(): JSONObject = JSONObject()
+        .put("phase", phase)
+        .put("lastEvent", lastEvent)
+        .put("lastFailure", lastFailure)
+        .put("outputCaptureRequested", outputCaptured)
+
+    private fun event(text: String, newPhase: String? = null, failure: Boolean = false) {
+        lastEvent = text
+        if (newPhase != null) phase = newPhase
+        if (failure) lastFailure = text
+        record(text)
+    }
 
     fun logText(): String = notes + "\n" + lastLog
 
-    fun note(text: String) {
+    @Synchronized fun note(text: String) {
         notes = (notes + text + "\n").takeLast(4_000)
         Log.i("VeilVmProbe", text)
     }
 
-    private fun record(text: String) {
+    @Synchronized private fun record(text: String) {
         lastLog = (lastLog + text + "\n").takeLast(64_000)
         Log.i("VeilVmProbe", text)
+    }
+
+    fun startFailed(e: Exception) {
+        event("engine start failed: ${e.javaClass.simpleName}: ${e.message}", "failed", true)
     }
 
     data class Handle(
@@ -48,6 +73,10 @@ object VmEngine {
         layout: String = "monolith",
     ): Handle =
         synchronized(lock) {
+            val run = generation.incrementAndGet()
+            lastFailure = ""
+            outputCaptured = diagnostics
+            event("starting VM: layout=$layout protected=$protected memoryMiB=$memoryMiB diagnostics=$diagnostics", "starting")
             val managerClass = Class.forName("android.system.virtualmachine.VirtualMachineManager")
             val manager =
                 context.getSystemService(managerClass) ?: error("VirtualMachineManager unavailable")
@@ -81,7 +110,7 @@ object VmEngine {
                     .getMethod("getOrCreate", String::class.java, configClass)
                     .invoke(manager, NAME, config) ?: error("getOrCreate returned null")
             val vmClass = Class.forName("android.system.virtualmachine.VirtualMachine")
-            setCallback(vmClass, vm)
+            setCallback(vmClass, vm, run)
             vmClass.getMethod("run").invoke(vm)
             drain(vmClass, vm, "getLogOutput", "log")
             drain(vmClass, vm, "getConsoleOutput", "console")
@@ -94,15 +123,18 @@ object VmEngine {
                         vmClass
                             .getMethod("connectVsock", Long::class.javaPrimitiveType)
                             .invoke(vm, PORT) as ParcelFileDescriptor
+                    event("engine vsock connected on port $PORT", "connected")
                     return@synchronized Handle(vm, pfd, manager, managerClass)
                 } catch (e: Throwable) {
-                    last = e
+                    last = (e as? java.lang.reflect.InvocationTargetException)?.targetException ?: e
                     Thread.sleep(200)
                 }
             }
+            val failure = last?.let { "${it.javaClass.simpleName}: ${it.message}" } ?: "no attempt completed"
+            event("engine vsock did not appear: $failure", "failed", true)
             stop(vmClass, vm)
             delete(managerClass, manager)
-            throw IllegalStateException("engine vsock did not appear: ${last?.message}", last)
+            throw IllegalStateException("engine vsock did not appear: $failure", last)
         }
 
     private fun payloadFor(layout: String): String =
@@ -128,7 +160,7 @@ object VmEngine {
             .start()
     }
 
-    private fun setCallback(vmClass: Class<*>, vm: Any) {
+    private fun setCallback(vmClass: Class<*>, vm: Any, run: Long) {
         runCatching {
             val callbackClass =
                 Class.forName("android.system.virtualmachine.VirtualMachineCallback")
@@ -138,17 +170,17 @@ object VmEngine {
                     callbackClass.classLoader,
                     arrayOf(callbackClass),
                 ) { _, method, args ->
+                    if (generation.get() != run) return@newProxyInstance null
                     when (method.name) {
-                        "onPayloadStarted" -> record("payload started")
-                        "onPayloadReady" -> record("payload ready")
-                        "onError" -> record("payload error: ${args?.drop(1)?.joinToString(" ")}")
+                        "onPayloadStarted" -> event("payload started", "payload_started")
+                        "onPayloadReady" -> event("payload ready", "payload_ready")
+                        "onError" -> event("payload error: ${args?.drop(1)?.joinToString(" ")}", "failed", true)
                         "onPayloadFinished" -> {
-                            record("payload finished: ${args?.getOrNull(1)}")
-                            record(vmLog(vmClass, vm))
+                            val code = args?.getOrNull(1)
+                            event("payload finished: $code", "finished", code != 0)
                         }
                         "onStopped" -> {
-                            record("VM stopped")
-                            record(vmLog(vmClass, vm))
+                            event("VM stopped: ${args?.drop(1)?.joinToString(" ")}", "stopped")
                         }
                     }
                     null
@@ -160,21 +192,10 @@ object VmEngine {
             .onFailure { record("setCallback failed: ${it.javaClass.simpleName}: ${it.message}") }
     }
 
-    private fun vmLog(vmClass: Class<*>, vm: Any): String = runCatching {
-        fun read(name: String): String =
-            when (val value = vmClass.getMethod(name).invoke(vm)) {
-                is InputStream -> value.use { it.readBytes().toString(Charsets.UTF_8) }
-                null -> ""
-                else -> value.toString()
-            }
-        val log = read("getLogOutput")
-        val console = read("getConsoleOutput")
-        ("VM log:\n" + log + "\nVM console:\n" + console).takeLast(6_000)
-    }
-        .getOrDefault("VM log unavailable")
-
     fun stop(handle: Handle) {
         synchronized(lock) {
+            generation.incrementAndGet()
+            event("VM stopped by host", "stopped")
             runCatching { handle.pfd.close() }
             stop(Class.forName("android.system.virtualmachine.VirtualMachine"), handle.vm)
             delete(handle.managerClass, handle.manager)
