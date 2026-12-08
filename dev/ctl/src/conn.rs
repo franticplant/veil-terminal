@@ -125,6 +125,9 @@ impl Conn {
     /// Connects to `addr`. With `pin` None, any devd certificate is accepted
     /// and recorded (pairing); otherwise it must match.
     pub fn open(addr: &str, id: &Identity, pin: Option<String>) -> Result<Conn, CallError> {
+        // Keep the existing ring provider for devd compatibility; a switch to
+        // post-quantum TLS needs to be evaluated across both peers.
+        #[allow(deprecated)]
         let provider = Arc::new(provider::default_provider());
         let verifier = Arc::new(Pinned {
             expected: pin,
