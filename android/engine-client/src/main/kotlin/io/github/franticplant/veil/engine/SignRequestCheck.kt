@@ -5,9 +5,9 @@ import java.security.MessageDigest
 import java.util.Base64
 
 /**
- * Checks that a [SignRequest]'s opaque bytes really are the SSH publickey login the request
- * claims: a string session id followed by SSH_MSG_USERAUTH_REQUEST for [SignRequest.username]
- * with the key in [SignRequest.publicKey].
+ * Checks that a [SignRequest]'s opaque bytes really are the SSH publickey login the request claims:
+ * a string session id followed by SSH_MSG_USERAUTH_REQUEST for [SignRequest.username] with the key
+ * in [SignRequest.publicKey].
  *
  * Pure Kotlin/JVM (no Android APIs) so the rules are unit-testable. Every length is bounds checked;
  * malformed input yields [Mismatch] instead of an exception.

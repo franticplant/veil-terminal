@@ -103,32 +103,34 @@ class LogRing(
     data class Batch(val entries: List<LogEntry>, val nextSeq: Long, val dropped: Long)
 
     /**
-     * The newest [maxLines] entries as plain text, oldest first, one
-     * `HH:mm:ss.SSS level component [sessionId] message` line each. Safe to paste into a bug report:
-     * the ring holds no secrets by contract.
+     * The newest [maxLines] entries as plain text, oldest first, one `HH:mm:ss.SSS level component
+     * [sessionId] message` line each. Safe to paste into a bug report: the ring holds no secrets by
+     * contract.
      */
-    fun exportText(maxLines: Int = 1000): String = synchronized(this) {
-        val from = (entries.size - maxLines).coerceAtLeast(0)
-        entries.drop(from).joinToString("\n") { e ->
-            "${timeFormat.format(Instant.ofEpochMilli(e.unixMs))} ${e.level} ${e.component}" +
-                " [${e.sessionId}] ${e.message}"
+    fun exportText(maxLines: Int = 1000): String =
+        synchronized(this) {
+            val from = (entries.size - maxLines).coerceAtLeast(0)
+            entries.drop(from).joinToString("\n") { e ->
+                "${timeFormat.format(Instant.ofEpochMilli(e.unixMs))} ${e.level} ${e.component}" +
+                    " [${e.sessionId}] ${e.message}"
+            }
         }
-    }
 
     /**
      * Refills the ring from [sink] with up to [maxLines] recent entries, keeping their original
-     * timestamps but giving them fresh, monotonically increasing seq numbers. One-shot: call it once
-     * at startup, before logging; later calls do nothing.
+     * timestamps but giving them fresh, monotonically increasing seq numbers. One-shot: call it
+     * once at startup, before logging; later calls do nothing.
      */
     @Synchronized
     fun restoreFrom(sink: LogSink, maxLines: Int = 500) {
         if (restored) return
         restored = true
-        val lines = try {
-            sink.tail(maxLines)
-        } catch (_: Exception) {
-            return
-        }
+        val lines =
+            try {
+                sink.tail(maxLines)
+            } catch (_: Exception) {
+                return
+            }
         for (entry in lines.mapNotNull { LogJson.decode(it) }.takeLast(capacity)) {
             if (entries.size == capacity) entries.removeFirst()
             entries.addLast(entry.copy(seq = nextSeq++))

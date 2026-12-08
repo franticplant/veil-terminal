@@ -86,15 +86,16 @@ class FileLogSink(
 
 /** The on-disk shape of a persisted [LogEntry]: one flat JSON object per line. */
 internal object LogJson {
-    fun encode(e: LogEntry): String = buildString(160) {
-        append("{\"seq\":").append(e.seq)
-        append(",\"unixMs\":").append(e.unixMs)
-        append(",\"level\":\"").append(e.level.name).append('"')
-        append(",\"component\":").append(quote(e.component))
-        append(",\"sessionId\":").append(e.sessionId)
-        append(",\"message\":").append(quote(e.message))
-        append('}')
-    }
+    fun encode(e: LogEntry): String =
+        buildString(160) {
+            append("{\"seq\":").append(e.seq)
+            append(",\"unixMs\":").append(e.unixMs)
+            append(",\"level\":\"").append(e.level.name).append('"')
+            append(",\"component\":").append(quote(e.component))
+            append(",\"sessionId\":").append(e.sessionId)
+            append(",\"message\":").append(quote(e.message))
+            append('}')
+        }
 
     /** The entry [line] describes, or null when it is not one of our records. Never throws. */
     fun decode(line: String): LogEntry? {
@@ -102,9 +103,10 @@ internal object LogJson {
             val fields = parseObject(line) ?: return null
             val seq = fields["seq"]?.toLongOrNull() ?: return null
             val unixMs = fields["unixMs"]?.toLongOrNull() ?: return null
-            val level = fields["level"]?.let { name ->
-                LogRing.Level.entries.firstOrNull { it.name == name }
-            } ?: return null
+            val level =
+                fields["level"]?.let { name ->
+                    LogRing.Level.entries.firstOrNull { it.name == name }
+                } ?: return null
             val component = fields["component"] ?: return null
             val sessionId = fields["sessionId"]?.toLongOrNull() ?: return null
             val message = fields["message"] ?: return null
@@ -165,7 +167,9 @@ internal object LogJson {
                     if (i + 1 >= line.length) return null
                     i++
                     when (val escape = line[i]) {
-                        '"', '\\', '/' -> sb.append(escape)
+                        '"',
+                        '\\',
+                        '/' -> sb.append(escape)
                         'b' -> sb.append('\b')
                         'f' -> sb.append('\u000C')
                         'n' -> sb.append('\n')
@@ -187,19 +191,20 @@ internal object LogJson {
         return null
     }
 
-    private fun quote(s: String): String = buildString(s.length + 2) {
-        append('"')
-        for (c in s) {
-            when {
-                c == '"' -> append("\\\"")
-                c == '\\' -> append("\\\\")
-                c == '\n' -> append("\\n")
-                c == '\r' -> append("\\r")
-                c == '\t' -> append("\\t")
-                c < ' ' -> append("\\u").append(c.code.toString(16).padStart(4, '0'))
-                else -> append(c)
+    private fun quote(s: String): String =
+        buildString(s.length + 2) {
+            append('"')
+            for (c in s) {
+                when {
+                    c == '"' -> append("\\\"")
+                    c == '\\' -> append("\\\\")
+                    c == '\n' -> append("\\n")
+                    c == '\r' -> append("\\r")
+                    c == '\t' -> append("\\t")
+                    c < ' ' -> append("\\u").append(c.code.toString(16).padStart(4, '0'))
+                    else -> append(c)
+                }
             }
+            append('"')
         }
-        append('"')
-    }
 }

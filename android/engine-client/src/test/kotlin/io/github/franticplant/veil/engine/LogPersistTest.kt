@@ -65,9 +65,7 @@ class LogPersistTest {
 
         val lines = ring.exportText().lines()
         assertEquals(2, lines.size)
-        assertTrue(
-            lines[0].matches(Regex("""\d{2}:\d{2}:\d{2}\.\d{3} INFO net \[7\] hello"""))
-        )
+        assertTrue(lines[0].matches(Regex("""\d{2}:\d{2}:\d{2}\.\d{3} INFO net \[7\] hello""")))
         assertTrue(lines[1].endsWith("WARN auth [0] bad"))
         assertEquals(listOf(lines[1]), ring.exportText(maxLines = 1).lines())
 
@@ -147,11 +145,12 @@ class LogPersistTest {
     @Test
     fun concurrentAppendsStayWhole() {
         val sink = sink()
-        val threads = (0 until 4).map { t ->
-            Thread {
-                repeat(50) { i -> sink.append("""{"t":$t,"i":$i}""") }
+        val threads =
+            (0 until 4).map { t ->
+                Thread {
+                    repeat(50) { i -> sink.append("""{"t":$t,"i":$i}""") }
+                }
             }
-        }
         threads.forEach { it.start() }
         threads.forEach { it.join() }
 

@@ -107,9 +107,8 @@ class SessionRegistry(
     val foreground: StateFlow<Long?> = _foreground
 
     /**
-     * [sessions] as the UI should list them: pinned first, then by [Session.lastActivityMs]
-     * (newest first). Closed sessions are still included, but always after every live one,
-     * pinned or not.
+     * [sessions] as the UI should list them: pinned first, then by [Session.lastActivityMs] (newest
+     * first). Closed sessions are still included, but always after every live one, pinned or not.
      */
     val ordered: StateFlow<List<Session>> = _ordered
 
@@ -442,10 +441,7 @@ class SessionRegistry(
             add(session.target.host to session.target.port)
             session.target.jump?.let { add(it.host to it.port) }
         }
-        if (
-            (req.host to req.port.toInt()) !in expectedPorts ||
-                req.username != session.target.username
-        ) {
+        if ((req.host to req.port) !in expectedPorts || req.username != session.target.username) {
             log.warn(
                 "session",
                 "sign request does not match the session target; refused",
