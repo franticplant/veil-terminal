@@ -23,6 +23,7 @@ class MainActivity : Activity() {
     private lateinit var unprotectedButton: Button
     private lateinit var dumpButton: Button
     private lateinit var copyButton: Button
+    private lateinit var statusButton: Button
     private var running = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -52,6 +53,12 @@ class MainActivity : Activity() {
                 text = "Copy output"
                 setOnClickListener { copyOutput() }
             }
+        statusButton = Button(this).apply {
+            text = "Show engine diagnostics"
+            setOnClickListener {
+                output.text = "VM lifecycle\n${VmEngine.diagnostics().toString(2)}\n\nRecent VM log\n${VmEngine.logText()}"
+            }
+        }
         val column =
             LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -78,6 +85,7 @@ class MainActivity : Activity() {
                 addView(protectedButton)
                 addView(unprotectedButton)
                 addView(dumpButton)
+                addView(statusButton)
                 addView(copyButton)
                 addView(
                     ScrollView(this@MainActivity).apply {

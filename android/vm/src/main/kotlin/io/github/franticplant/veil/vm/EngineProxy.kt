@@ -20,7 +20,7 @@ import org.json.JSONObject
  *
  * The same object owns the per-session network broker: the guest engine asks for a host name and
  * port through [dial], the host connects TCP and relays it to the guest's broker listener on vsock
- * port 5001.
+ * port 40501.
  */
 class EngineProxy(private val context: Context) {
     private var toVm: ParcelFileDescriptor? = null
@@ -69,8 +69,8 @@ class EngineProxy(private val context: Context) {
         Thread {
             try {
                 bridge(h.pfd, proxyRead, proxyWrite)
-            } catch (_: Exception) {
-                // The VM or the app end closed.
+            } catch (e: Exception) {
+                VmEngine.note("engine relay failed: ${e.javaClass.simpleName}: ${e.message}")
             }
         }
             .apply { isDaemon = true }
@@ -88,7 +88,7 @@ class EngineProxy(private val context: Context) {
         VmEngine.note("broker dial #$connectionId $host:$port")
         val vmClass = Class.forName("android.system.virtualmachine.VirtualMachine")
         val pfd =
-            vmClass.getMethod("connectVsock", Long::class.javaPrimitiveType).invoke(h.vm, 5001L)
+            vmClass.getMethod("connectVsock", Long::class.javaPrimitiveType).invoke(h.vm, 40501L)
                 as ParcelFileDescriptor
         VmEngine.note("broker vsock connected #$connectionId")
         val toGuest = ParcelFileDescriptor.AutoCloseOutputStream(pfd.dup())
@@ -114,7 +114,8 @@ class EngineProxy(private val context: Context) {
             VmEngine.note("broker header sent #$connectionId")
             Thread {
                 try {
-                    tcpIn.copyTo(toGuest)
+                    val bytes = tcpIn.copyTo(toGuest)
+                    VmEngine.note("broker TCP-to-guest #$connectionId closed after $bytes bytes")
                 } catch (e: Throwable) {
                     VmEngine.note("broker upload #$connectionId ended: $e")
                 } finally {
@@ -129,7 +130,8 @@ class EngineProxy(private val context: Context) {
                 .also { it.start() }
             Thread {
                 try {
-                    fromGuest.copyTo(tcpOut)
+                    val bytes = fromGuest.copyTo(tcpOut)
+                    VmEngine.note("broker guest-to-TCP #$connectionId closed after $bytes bytes")
                 } catch (e: Throwable) {
                     VmEngine.note("broker download #$connectionId ended: $e")
                 } finally {
@@ -175,7 +177,7 @@ class EngineProxy(private val context: Context) {
             .put("fds", File("/proc/self/fd").list()?.size ?: -1)
             .put("protected", protectedVm)
             .put("memoryMiB", memoryMiB)
-            .put("engineRunning", handle != null)
+            .put("engineRunning", handle != null && VmEngine.diagnostics().optString("phase") !in setOf("failed", "finished", "stopped"))
             .put("engineStarts", engineStarts.get())
             .put("bootMs", if (engineReadyAtMs > 0) engineReadyAtMs - engineStartedAtMs else -1)
             .put("activeConnections", activeConnections.size)
@@ -224,10 +226,14 @@ class EngineProxy(private val context: Context) {
         val toApp = ParcelFileDescriptor.AutoCloseOutputStream(proxyWrite)
         val upload = Thread {
             runCatching { fromApp.copyTo(toVm) }
+                .onSuccess { VmEngine.note("engine relay app-to-VM closed after $it bytes") }
+                .onFailure { VmEngine.note("engine relay app-to-VM failed: ${it.javaClass.simpleName}: ${it.message}") }
         }
             .apply { isDaemon = true }
             .also { it.start() }
         runCatching { fromVm.copyTo(toApp) }
+            .onSuccess { VmEngine.note("engine relay VM-to-app closed after $it bytes") }
+            .onFailure { VmEngine.note("engine relay VM-to-app failed: ${it.javaClass.simpleName}: ${it.message}") }
         runCatching { upload.interrupt() }
     }
 }
