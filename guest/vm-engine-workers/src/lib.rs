@@ -39,8 +39,8 @@ use veil_obs::LogRing;
 use veil_protocol::{check_frame, check_size, decode_client, decode_engine, encode, v1};
 use veil_wire::{read_frame, write_frame};
 
-const ENGINE_PORT: u32 = 5000;
-const BROKER_PORT: u32 = 5001;
+const ENGINE_PORT: u32 = 40500;
+const BROKER_PORT: u32 = 40501;
 const WORKER_QUEUE: usize = 64;
 
 // ---------------------------------------------------------------------------
@@ -1047,7 +1047,7 @@ pub extern "C" fn AVmPayload_main() -> i32 {
     }
     drop(spawner_child);
 
-    // The broker is a separate process. It owns vsock 5001 and forwards each
+    // The broker is a separate process. It owns vsock 40501 and forwards each
     // accepted stream over a private Unix socketpair with SCM_RIGHTS. The
     // supervisor keeps only the passive endpoint/lease queue and the relay.
     let broker_listener = match broker::listen(BROKER_PORT) {

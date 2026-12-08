@@ -265,7 +265,7 @@ The validated tenant result makes the target layout a hybrid:
 
 ```
 Host app
-  │ engine protocol, vsock 5000
+  │ engine protocol, vsock 40500
   ▼
 ┌──────────────────────────────────────────────────────────────┐
 │ Tenant supervisor        UID 10000                           │
@@ -273,7 +273,7 @@ Host app
 │  host-key and signing bridge (no keys)                       │
 │      │                                                       │
 │      ├── Tenant broker   UID 10001                           │
-│      │      vsock 5001 → endpoint header → session fd        │
+│      │      vsock 40501 → endpoint header → session fd        │
 │      │                                                       │
 │      └── Tenant worker pool UID 10002                        │
 │             ├── spawner (fork-only, single-threaded)         │
@@ -299,11 +299,11 @@ without distinct UIDs still narrows access and contains crashes. The `workers`
 payload uses a pre-forked spawner:
 
 ```
-Host app ── vsock 5000 ──► supervisor
+Host app ── vsock 40500 ──► supervisor
                              ├── spawner
                              │    └── per-session SSH + VT worker
                              │
-                             └── broker process (vsock 5001)
+                             └── broker process (vsock 40501)
                                   └── accepted stream + SCM_RIGHTS
                                       back to the supervisor
 ```
@@ -311,7 +311,7 @@ Host app ── vsock 5000 ──► supervisor
 The current implementation forks a minimal spawner and a minimal broker before
 the supervisor runtime starts. Both are single-threaded and never start Tokio.
 The spawner can safely fork one worker per session while the supervisor has
-threads. The broker owns vsock 5001 and forwards each accepted stream over a
+threads. The broker owns vsock 40501 and forwards each accepted stream over a
 private Unix socketpair with `SCM_RIGHTS`; the supervisor owns the passive
 endpoint/lease queue and the relay. The spawner creates a control socketpair
 and a data socketpair for each new worker and passes the supervisor ends back
@@ -333,7 +333,7 @@ remains only for a zero/legacy lease.
 | Component | Split? | Why |
 |---|---|---|
 | Supervisor: protocol, sessions, frame validation, prompt/sign routing | Keep one | Small trusted authority; must not parse SSH or terminal bytes. |
-| Broker: vsock 5001, endpoint routing, relay | Separate process | Owns the guest relay listener; workers receive only supervisor-relayed session streams. Also contains relay crashes. |
+| Broker: vsock 40501, endpoint routing, relay | Separate process | Owns the guest relay listener; workers receive only supervisor-relayed session streams. Also contains relay crashes. |
 | SSH transport + VT parser | One worker per session initially | Restricts supplied channels to one session; separates parser address spaces and lifetimes. |
 | VT parser separately | Optional second split | Crash containment only; no seccomp/UID/domain separation. Do it only if measurements justify another process. |
 | Signing bridge | Supervisor | No key material; forwards requests to Android. |
