@@ -95,7 +95,10 @@ class VmHostService : Service() {
                     JSONObject(engine?.stats()?.toString() ?: "{}")
                 }
                     .getOrDefault(JSONObject())
-                return base.put("foreground", foreground).put("lifecycle", VmEngine.diagnostics()).toString()
+                return base
+                    .put("foreground", foreground)
+                    .put("lifecycle", VmEngine.diagnostics())
+                    .toString()
             }
         }
 
@@ -129,12 +132,13 @@ class VmHostService : Service() {
             }
             linkClient(client)
             val proxy = EngineProxy(this)
-            val pfds = try {
-                proxy.start(protectedVm, memoryMiB.coerceIn(32, 1024), diagnostics, layout)
-            } catch (e: Exception) {
-                VmEngine.startFailed(e)
-                throw e
-            }
+            val pfds =
+                try {
+                    proxy.start(protectedVm, memoryMiB.coerceIn(32, 1024), diagnostics, layout)
+                } catch (e: Exception) {
+                    VmEngine.startFailed(e)
+                    throw e
+                }
             engine = proxy
             pfds
         }
