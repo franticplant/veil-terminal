@@ -43,7 +43,15 @@ jobs:
               continue
             fi
             sha=$(jq -r '.head.sha' <<<"$pr")
-            if ! gh pr merge "$number" --repo "$REPO" --auto --merge --match-head-commit "$sha"; then
+            if [[ $(jq -r '.mergeable_state' <<<"$pr") == behind ]]; then
+              if ! gh api --method PUT "repos/$REPO/pulls/$number/update-branch" -f "expected_head_sha=$sha" >/dev/null; then
+                echo "::warning::Could not update PR #$number; it will be retried on the next run."
+                failed=1
+              fi
+              continue
+            fi
+            queued=$(gh pr view "$number" --repo "$REPO" --json autoMergeRequest --jq '.autoMergeRequest != null')
+            if [[ "$queued" != true ]] && ! gh pr merge "$number" --repo "$REPO" --auto --merge --match-head-commit "$sha"; then
               echo "::warning::Could not queue PR #$number; it will be retried on the next run."
               failed=1
             fi
