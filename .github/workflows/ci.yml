@@ -48,10 +48,10 @@ jobs:
       - name: Dependency licenses and advisories
         run: scripts/run cargo deny --locked check
 
-      - name: Build APKs (unsigned; signed in dev-apk)
-        run: scripts/build all
       - name: Kotlin format, unit tests, lint
         run: scripts/run ./android/gradlew -p android --console=plain ktfmtCheck testDebugUnitTest :devd:testReleaseUnitTest lintProdRelease lintDevRelease :devd:lintRelease
+      - name: Build APKs (unsigned; signed in dev-apk)
+        run: scripts/build all
       - name: Release check (prod must carry no dev pieces)
         run: scripts/run --offline scripts/check-release-apk.sh android/app/build/outputs/apk/prod/release/app-prod-release-unsigned.apk
       - name: Release check, inverted (dev must still be recognised)
