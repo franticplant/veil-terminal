@@ -29,11 +29,12 @@ object VmEngine {
     @Volatile private var outputCaptured = false
     private val generation = AtomicLong()
 
-    fun diagnostics(): JSONObject = JSONObject()
-        .put("phase", phase)
-        .put("lastEvent", lastEvent)
-        .put("lastFailure", lastFailure)
-        .put("outputCaptureRequested", outputCaptured)
+    fun diagnostics(): JSONObject =
+        JSONObject()
+            .put("phase", phase)
+            .put("lastEvent", lastEvent)
+            .put("lastFailure", lastFailure)
+            .put("outputCaptureRequested", outputCaptured)
 
     private fun event(text: String, newPhase: String? = null, failure: Boolean = false) {
         lastEvent = text
@@ -44,12 +45,14 @@ object VmEngine {
 
     fun logText(): String = notes + "\n" + lastLog
 
-    @Synchronized fun note(text: String) {
+    @Synchronized
+    fun note(text: String) {
         notes = (notes + text + "\n").takeLast(4_000)
         Log.i("VeilVmProbe", text)
     }
 
-    @Synchronized private fun record(text: String) {
+    @Synchronized
+    private fun record(text: String) {
         lastLog = (lastLog + text + "\n").takeLast(64_000)
         Log.i("VeilVmProbe", text)
     }
@@ -76,7 +79,10 @@ object VmEngine {
             val run = generation.incrementAndGet()
             lastFailure = ""
             outputCaptured = diagnostics
-            event("starting VM: layout=$layout protected=$protected memoryMiB=$memoryMiB diagnostics=$diagnostics", "starting")
+            event(
+                "starting VM: layout=$layout protected=$protected memoryMiB=$memoryMiB diagnostics=$diagnostics",
+                "starting",
+            )
             val managerClass = Class.forName("android.system.virtualmachine.VirtualMachineManager")
             val manager =
                 context.getSystemService(managerClass) ?: error("VirtualMachineManager unavailable")
@@ -130,7 +136,8 @@ object VmEngine {
                     Thread.sleep(200)
                 }
             }
-            val failure = last?.let { "${it.javaClass.simpleName}: ${it.message}" } ?: "no attempt completed"
+            val failure =
+                last?.let { "${it.javaClass.simpleName}: ${it.message}" } ?: "no attempt completed"
             event("engine vsock did not appear: $failure", "failed", true)
             stop(vmClass, vm)
             delete(managerClass, manager)
@@ -174,7 +181,8 @@ object VmEngine {
                     when (method.name) {
                         "onPayloadStarted" -> event("payload started", "payload_started")
                         "onPayloadReady" -> event("payload ready", "payload_ready")
-                        "onError" -> event("payload error: ${args?.drop(1)?.joinToString(" ")}", "failed", true)
+                        "onError" ->
+                            event("payload error: ${args?.drop(1)?.joinToString(" ")}", "failed", true)
                         "onPayloadFinished" -> {
                             val code = args?.getOrNull(1)
                             event("payload finished: $code", "finished", code != 0)
