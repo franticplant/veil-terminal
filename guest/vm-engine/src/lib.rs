@@ -1,7 +1,7 @@
 //! The engine payload for Microdroid.
 //!
 //! Microdroid calls `AVmPayload_main`; the payload listens on AF_VSOCK port
-//! 5000 for the engine protocol and port 5001 for the host network broker,
+//! 40500 for the engine protocol and port 40501 for the host network broker,
 //! then runs the same `veil_engine_host::serve()` loop the native process uses.
 //! The protocol and engine do not change: only the pipes differ.
 
@@ -16,8 +16,9 @@ use std::sync::Arc;
 
 use veil_engine::{EngineConfig, NoHostKeys};
 
-const ENGINE_PORT: u32 = 5000;
-const BROKER_PORT: u32 = 5001;
+// Port 5000 is used by Microdroid's GuestAgent on current Android builds.
+const ENGINE_PORT: u32 = 40500;
+const BROKER_PORT: u32 = 40501;
 
 /// Notify Microdroid only if the loader exported the callback. The host also
 /// retries `connectVsock`, so a missing callback does not hide a ready engine.
