@@ -1,0 +1,67 @@
+name: Refresh queued dependency updates
+
+on:
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: dependabot-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check automation identity
+        id: config
+        env:
+          APP_ID: ${{ vars.DEPENDABOT_REFRESH_APP_ID }}
+          APP_KEY: ${{ secrets.DEPENDABOT_REFRESH_APP_PRIVATE_KEY }}
+        run: |
+          if [[ -n "$APP_ID" && -n "$APP_KEY" ]]; then
+            echo 'configured=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'configured=false' >> "$GITHUB_OUTPUT"
+            echo 'Dependency refresh app is not configured; no branches will be changed.'
+          fi
+
+      - name: Create a repository-scoped app token
+        if: steps.config.outputs.configured == 'true'
+        id: token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.DEPENDABOT_REFRESH_APP_ID }}
+          private-key: ${{ secrets.DEPENDABOT_REFRESH_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+
+      - name: Refresh at most one previously passing update
+        if: steps.config.outputs.configured == 'true'
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Never refresh if the strict, GitHub Actions CI requirement is absent.
+          gh api "repos/$REPO/rules/branches/main" --jq \
+            '[.[] | select(.type == "required_status_checks") | .parameters | select(.strict_required_status_checks_policy == true) | .required_status_checks[] | select(.context == "build" and .integration_id == 15368)] | length > 0' | grep -qx true
+          prs=$(gh pr list --repo "$REPO" --base main --limit 100 \
+            --json number,author,isDraft,mergeStateStatus,autoMergeRequest,statusCheckRollup)
+          # Avoid starting concurrent dependency builds or hammering the registry.
+          if jq -e 'any(.[]; .author.login == "app/dependabot" and any(.statusCheckRollup[]; .name == "build" and (.status == "IN_PROGRESS" or .status == "QUEUED")))' <<<"$prs" >/dev/null; then
+            echo 'A dependency build is already running.'
+            exit 0
+          fi
+          number=$(jq -r '[.[] | select(.author.login == "app/dependabot" and .isDraft == false and .autoMergeRequest != null and .mergeStateStatus == "BEHIND" and any(.statusCheckRollup[]; .name == "build" and .conclusion == "SUCCESS"))] | sort_by(.number) | .[0].number // empty' <<<"$prs")
+          [[ -n "$number" ]] || { echo 'No previously passing stale dependency PR to refresh.'; exit 0; }
+          pr=$(gh api "repos/$REPO/pulls/$number")
+          jq -e '.state == "open" and .draft == false and .user.login == "dependabot[bot]" and .base.ref == "main" and .head.repo.full_name == .base.repo.full_name' <<<"$pr" >/dev/null
+          sha=$(jq -r '.head.sha' <<<"$pr")
+          gh api --method PUT "repos/$REPO/pulls/$number/update-branch" -f "expected_head_sha=$sha"

@@ -1,5 +1,18 @@
 # Development control: devd and veil-ctl
 
+## Dependency update automation
+
+Dependabot PRs are queued for GitHub auto-merge, with the signed-commit and
+strict CI rules still in force. To refresh previously passing PRs that fall
+behind `main`, install a GitHub App on this repository with repository
+**Contents: read and write** and **Pull requests: read and write** permissions.
+Set its numeric ID in the repository Actions variable `DEPENDABOT_REFRESH_APP_ID`
+and its private key in the Actions secret `DEPENDABOT_REFRESH_APP_PRIVATE_KEY`.
+Without both values the refresh workflow does nothing. It refreshes at most one
+previously passing Dependabot PR every 30 minutes and waits while a dependency
+build is running. Failed updates still need investigation. Use an App rather
+than the built-in workflow token so branch updates trigger ordinary CI runs.
+
 Veil's dev builds can be driven from a laptop through a typed API. There is
 no host shell and no host `exec`: every operation is a named method with
 declared, checked parameters. (The dev-only guest probe in
