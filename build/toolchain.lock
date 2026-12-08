@@ -10,7 +10,7 @@
 JDK_MAJOR=21
 
 # Android SDK
-ANDROID_PLATFORM='platforms;android-37.0'
+ANDROID_PLATFORM='platforms;android-37.1'
 ANDROID_BUILD_TOOLS=36.0.0
 ANDROID_NDK=30.0.16248370
 # Command-line tools for the container (the CI runner image has its own sdkmanager).
