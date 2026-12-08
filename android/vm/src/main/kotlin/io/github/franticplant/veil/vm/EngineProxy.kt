@@ -177,7 +177,12 @@ class EngineProxy(private val context: Context) {
             .put("fds", File("/proc/self/fd").list()?.size ?: -1)
             .put("protected", protectedVm)
             .put("memoryMiB", memoryMiB)
-            .put("engineRunning", handle != null && VmEngine.diagnostics().optString("phase") !in setOf("failed", "finished", "stopped"))
+            .put(
+                "engineRunning",
+                handle != null &&
+                    VmEngine.diagnostics().optString("phase") !in
+                        setOf("failed", "finished", "stopped"),
+            )
             .put("engineStarts", engineStarts.get())
             .put("bootMs", if (engineReadyAtMs > 0) engineReadyAtMs - engineStartedAtMs else -1)
             .put("activeConnections", activeConnections.size)
@@ -227,13 +232,21 @@ class EngineProxy(private val context: Context) {
         val upload = Thread {
             runCatching { fromApp.copyTo(toVm) }
                 .onSuccess { VmEngine.note("engine relay app-to-VM closed after $it bytes") }
-                .onFailure { VmEngine.note("engine relay app-to-VM failed: ${it.javaClass.simpleName}: ${it.message}") }
+                .onFailure {
+                    VmEngine.note(
+                        "engine relay app-to-VM failed: ${it.javaClass.simpleName}: ${it.message}"
+                    )
+                }
         }
             .apply { isDaemon = true }
             .also { it.start() }
         runCatching { fromVm.copyTo(toApp) }
             .onSuccess { VmEngine.note("engine relay VM-to-app closed after $it bytes") }
-            .onFailure { VmEngine.note("engine relay VM-to-app failed: ${it.javaClass.simpleName}: ${it.message}") }
+            .onFailure {
+                VmEngine.note(
+                    "engine relay VM-to-app failed: ${it.javaClass.simpleName}: ${it.message}"
+                )
+            }
         runCatching { upload.interrupt() }
     }
 }
