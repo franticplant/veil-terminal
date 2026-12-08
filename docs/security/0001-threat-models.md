@@ -44,11 +44,11 @@ No code changes were made for this analysis.
                                                         ▼
  ┌──────────────────── Microdroid VM ─────────────────────────────────┐
  │ Supervisor process — UID/GID 6000                                 │
- │   engine listener :5000; session routing; worker-output gate       │
+ │   engine listener :40500; session routing; worker-output gate       │
  │   passive endpoint/lease queues; ciphertext relay                 │
  │       │                                                          │
  │       ├── broker process — UID/GID 6000                           │
- │       │     vsock 5001; accepted streams via SCM_RIGHTS           │
+ │       │     vsock 40501; accepted streams via SCM_RIGHTS           │
  │       │                                                          │
  │       ├── pre-forked, single-threaded spawner — UID/GID 6000        │
  │       │      ├── single-use session worker A — UID/GID 6000        │
@@ -264,7 +264,7 @@ availability, and—if authentication is subverted—session confidentiality.
 supply its input. Distinguish an on-path network attacker from code execution in
 the current guest broker.
 
-**Entry points:** TCP relay, vsock 5001, endpoint header parsing, ready/waiting
+**Entry points:** TCP relay, vsock 40501, endpoint header parsing, ready/waiting
 queues, and stream handoff.
 
 **Trust boundary crossed:** supplied network stream → assigned session.
