@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.os.SystemClock
 import android.os.Bundle
 import android.util.Rational
 import android.view.WindowManager
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -53,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -90,6 +93,7 @@ import io.github.franticplant.veil.engine.proto.HostKeyDecision
 import io.github.franticplant.veil.engine.proto.HostKeyPrompt
 import io.github.franticplant.veil.engine.proto.SessionPhase
 import io.github.franticplant.veil.frontend.KeyEncoder.Key
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -1100,7 +1104,9 @@ private fun TerminalScreen(
 
     val immersive = ui.fullscreen && !pip
     val coverCutout = immersive && ui.coverCutout
-    val showBar = !pip && (ui.tabsOnTop || !coverCutout)
+    // While the keyboard is up the grid is the whole UI: chrome returns when it closes.
+    val imeVisible = WindowInsets.isImeVisible && !pip
+    val showBar = !pip && !imeVisible && (ui.tabsOnTop || !coverCutout)
     val barSpace = if (!showBar) 0.dp else if (ui.tabsOnTop) 44.dp else 48.dp
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
@@ -1173,7 +1179,7 @@ private fun TerminalScreen(
                         }
                     }
                 }
-                if (!ui.extraKeys && !pip) {
+                if (!ui.extraKeys && !pip && !imeVisible) {
                     // The keys bar is hidden: a small handle brings it back.
                     Box(
                         Modifier.align(Alignment.BottomEnd)
@@ -1194,9 +1200,16 @@ private fun TerminalScreen(
             LaunchedEffect(version) { view?.invalidate() }
 
             if (status.phase != SessionPhase.SESSION_PHASE_OPEN) {
-                StatusLine(status.phase, status.detail, status.closed, onReconnect, onDismiss)
+                StatusLine(
+                    status.phase,
+                    status.detail,
+                    status.closed,
+                    onReconnect,
+                    onDismiss,
+                    onDismiss,
+                )
             }
-            if (ui.extraKeys && !pip) {
+            if (ui.extraKeys && !pip && !imeVisible) {
                 ExtraKeys(
                     view = view,
                     ctrl = stickyState[0],
@@ -1275,6 +1288,7 @@ private fun StatusLine(
     detail: String,
     closed: Boolean,
     onReconnect: () -> Unit,
+    onCancel: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val label =
@@ -1285,21 +1299,46 @@ private fun StatusLine(
             SessionPhase.SESSION_PHASE_CLOSED -> "Closed"
             else -> ""
         }
+    val working =
+        phase == SessionPhase.SESSION_PHASE_CONNECTING ||
+            phase == SessionPhase.SESSION_PHASE_VERIFYING_HOST ||
+            phase == SessionPhase.SESSION_PHASE_AUTHENTICATING
+    // Elapsed time is the difference between "slow" and "stuck": it makes a long boot or a stalled
+    // handshake legible instead of an open-ended spinner.
+    var seconds by remember { mutableStateOf(0L) }
+    if (working) {
+        LaunchedEffect(phase) {
+            val start = SystemClock.elapsedRealtime()
+            while (true) {
+                seconds = (SystemClock.elapsedRealtime() - start) / 1000
+                delay(500)
+            }
+        }
+    }
     Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(8.dp)) {
-            Text(label, style = MaterialTheme.typography.labelLarge)
+        Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (working && seconds > 0) "$label ${seconds}s" else label,
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.weight(1f),
+                )
+                if (closed) {
+                    TextButton(onClick = onReconnect) { Text("Reconnect") }
+                    TextButton(onClick = onDismiss) { Text("Close tab") }
+                } else if (working) {
+                    TextButton(onClick = onCancel) { Text("Cancel") }
+                }
+            }
+            if (working) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
+            }
             if (detail.isNotEmpty()) {
                 Text(
                     detail,
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace,
                 )
-            }
-            if (closed) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = onReconnect) { Text("Reconnect") }
-                    OutlinedButton(onClick = onDismiss) { Text("Close tab") }
-                }
             }
         }
     }
