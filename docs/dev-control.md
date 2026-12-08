@@ -5,7 +5,8 @@
 Dependabot PRs are queued for GitHub auto-merge, with the signed-commit and
 strict CI rules still in force. To refresh previously passing PRs that fall
 behind `main`, install a GitHub App on this repository with repository
-**Contents: read and write** and **Pull requests: read and write** permissions.
+**Contents: read and write**, **Pull requests: read and write**, and
+**Checks: read-only** permissions.
 Set its numeric ID in the repository Actions variable `DEPENDABOT_REFRESH_APP_ID`
 and its private key in the Actions secret `DEPENDABOT_REFRESH_APP_PRIVATE_KEY`.
 Without both values the refresh workflow does nothing. It refreshes at most one
