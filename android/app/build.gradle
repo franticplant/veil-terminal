@@ -13,6 +13,7 @@ def versionNameEnv = providers.environmentVariable('VEIL_VERSION_NAME')
 android {
     namespace = 'io.github.franticplant.veil'
     compileSdk = 37
+    compileSdkMinor = 1
 
     // Native libraries are extracted at install: the engine host (libveil_engine_host.so) is an
     // executable, and Android can only run it from the extracted native library directory.

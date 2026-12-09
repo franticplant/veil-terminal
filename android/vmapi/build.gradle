@@ -5,6 +5,7 @@ plugins {
 android {
     namespace = 'io.github.franticplant.veil.vm.api'
     compileSdk = 37
+    compileSdkMinor = 1
 
     defaultConfig {
         minSdk = 34
