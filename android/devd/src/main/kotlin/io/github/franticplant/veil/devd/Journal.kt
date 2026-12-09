@@ -2,26 +2,13 @@ package io.github.franticplant.veil.devd
 
 import java.io.File
 import java.io.RandomAccessFile
-import java.security.MessageDigest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
-/**
- * devd's persistent, hash-chained journal: its log lines and every API call (the access log).
- *
- * Entries are JSON lines in segment files named by their first seq. Each entry has `prev` (the
- * previous entry's hash) and `hash` = SHA-256(prev ‖ the entry's canonical JSON without `hash`).
- * Editing, inserting or deleting an entry in the middle breaks the chain at that point, and
- * [verify] reports where. Rotation keeps the chain: the first entry of a new segment points at the
- * last of the previous one, and when old segments are dropped the oldest kept entry's `prev` is the
- * anchor.
- *
- * Truncating the newest entries cannot be detected from the phone alone; a client that records
- * [head] (veil-ctl does) can detect it later, because the entry it saw must still be there with the
- * same hash.
- */
+/** devd's persistent, append-only journal: its log lines and every API call (the access log). */
+
 class Journal(
     private val dir: File,
     private val segmentBytes: Long = 2L * 1024 * 1024,
@@ -30,7 +17,6 @@ class Journal(
     private var out: RandomAccessFile? = null
     private var outSize = 0L
     private var lastSeq = 0L
-    private var lastHash = GENESIS
     private val _version = MutableStateFlow(0L)
 
     /** Changes on every append: observe it to refresh views. */
@@ -48,21 +34,14 @@ class Journal(
         e.put("seq", lastSeq + 1)
         e.put("unixMs", System.currentTimeMillis())
         for (k in fields.keys()) e.put(k, fields.get(k))
-        e.put("prev", lastHash)
-        val hash = hashOf(e)
-        e.put("hash", hash)
         val line = (e.toString() + "\n").toByteArray(Charsets.UTF_8)
         if (out == null || outSize + line.size > segmentBytes) rotate(e.getLong("seq"))
         out!!.write(line)
         outSize += line.size
         lastSeq = e.getLong("seq")
-        lastHash = hash
         _version.value = lastSeq
         return e
     }
-
-    /** The newest entry's seq and hash, for clients that keep anchors. */
-    @Synchronized fun head(): JSONObject = JSONObject().put("seq", lastSeq).put("hash", lastHash)
 
     /**
      * Entries with seq > [after], oldest first, at most [max], that pass [filter]. Also returns the
@@ -115,62 +94,6 @@ class Journal(
         return JSONArray(picked)
     }
 
-    /** Walks the whole chain. Reports the first break, if any. */
-    @Synchronized
-    fun verify(): JSONObject {
-        var prev: String? = null
-        var prevSeq = 0L
-        var count = 0L
-        var first = 0L
-        for (f in segments()) {
-            var lineNo = 0
-            for (line in f.readLines()) {
-                lineNo++
-                val e =
-                    parse(line)
-                        ?: return broken(count, first, "${f.name}:$lineNo is not a JSON entry")
-                val seq = e.getLong("seq")
-                if (prev == null) {
-                    first = seq
-                } else {
-                    if (seq != prevSeq + 1)
-                        return broken(count, first, "seq $seq follows $prevSeq (${f.name}:$lineNo)")
-                    if (e.optString("prev") != prev) {
-                        return broken(
-                            count,
-                            first,
-                            "entry $seq does not point at entry $prevSeq's hash (${f.name}:$lineNo)",
-                        )
-                    }
-                }
-                val claimed = e.optString("hash")
-                val copy = JSONObject(e.toString()).apply { remove("hash") }
-                if (hashOf(copy) != claimed)
-                    return broken(
-                        count,
-                        first,
-                        "entry $seq's hash does not match its content (${f.name}:$lineNo)",
-                    )
-                prev = claimed
-                prevSeq = seq
-                count++
-            }
-        }
-        return JSONObject()
-            .put("ok", true)
-            .put("entries", count)
-            .put("firstSeq", first)
-            .put("lastSeq", prevSeq)
-            .put("headHash", prev ?: GENESIS)
-    }
-
-    private fun broken(count: Long, first: Long, why: String) =
-        JSONObject()
-            .put("ok", false)
-            .put("entries", count)
-            .put("firstSeq", first)
-            .put("brokenAt", why)
-
     private fun segments(): List<File> =
         dir.listFiles { f -> f.name.endsWith(".jsonl") }.orEmpty().sortedBy { firstSeqOf(it) }
 
@@ -200,10 +123,7 @@ class Journal(
             .filter { it.isNotBlank() }
             .lastOrNull()
             ?.let { parse(it) }
-            ?.let {
-                lastSeq = it.getLong("seq")
-                lastHash = it.getString("hash")
-            }
+            ?.let { lastSeq = it.getLong("seq") }
         out = RandomAccessFile(last, "rw").apply { seek(length()) }
         outSize = last.length()
     }
@@ -214,37 +134,4 @@ class Journal(
         } catch (e: org.json.JSONException) {
             null
         }
-
-    companion object {
-        const val GENESIS = "0000000000000000000000000000000000000000000000000000000000000000"
-
-        /**
-         * SHA-256 over `prev` and the entry's canonical form: keys sorted, compact JSON, without
-         * `hash`. Canonical so that any reader (veil-ctl, a script) can recompute it.
-         */
-        fun hashOf(e: JSONObject): String {
-            val md = MessageDigest.getInstance("SHA-256")
-            md.update(e.optString("prev").toByteArray(Charsets.UTF_8))
-            md.update(canonical(e).toByteArray(Charsets.UTF_8))
-            return md.digest().joinToString("") { "%02x".format(it) }
-        }
-
-        fun canonical(v: Any?): String =
-            when (v) {
-                is JSONObject ->
-                    v.keys()
-                        .asSequence()
-                        .filter { it != "hash" }
-                        .sorted()
-                        .joinToString(",", "{", "}") {
-                            JSONObject.quote(it) + ":" + canonical(v.get(it))
-                        }
-                is JSONArray ->
-                    (0 until v.length()).joinToString(",", "[", "]") { canonical(v.get(it)) }
-                is String -> JSONObject.quote(v)
-                null,
-                JSONObject.NULL -> "null"
-                else -> v.toString()
-            }
-    }
 }
