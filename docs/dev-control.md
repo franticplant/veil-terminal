@@ -109,14 +109,14 @@ Android needs a person for the first install of each package.
 
 ## Logs and the journal
 
-devd keeps two logs in one persistent, hash-chained journal:
+devd keeps two logs in one persistent journal:
 
 - **What it did.** Listener, pairing, updates and hooks.
 - **Every API call.** Client, method, parameter names (never values),
   outcome, duration, and the listener and peer addresses.
 
 Each entry stores the previous entry's hash and its own SHA-256. Editing or
-deleting an entry in the middle breaks the chain, and `journal.verify`
+deleting an entry in the middle leaves no trace, and no verification is
 reports where.
 
 The phone alone cannot tell when the newest entries were cut off and the

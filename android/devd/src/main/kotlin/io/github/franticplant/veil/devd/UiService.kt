@@ -80,8 +80,6 @@ class UiService : Service() {
                     p.getInt("max"),
                     JournalFilter.of(p.getString("kind")),
                 )
-            "journal.head" -> app.journal.head()
-            "journal.verify" -> app.journal.verify()
             "veil.call" -> app.hooks.call(p.getString("method"), p.getJSONObject("params"))
             "hooks.connect" -> {
                 app.hooks.get()

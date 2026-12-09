@@ -207,7 +207,7 @@ private suspend fun fetch(
                             d.call("journal.tail", JSONObject().put("max", KEEP).put("kind", kind))
                                 as JSONArray
                         )
-                    tail to (d.call("journal.head") as JSONObject).getLong("seq")
+                    tail to (tail.lastOrNull()?.getLong("seq") ?: 0L)
                 } else {
                     val r =
                         d.call(
@@ -262,16 +262,10 @@ fun LogViewer(app: RemoteDevd) {
     var component by remember { mutableStateOf<String?>(null) }
     var follow by remember { mutableStateOf(true) }
     var problem by remember { mutableStateOf<String?>(null) }
-    var chain by remember { mutableStateOf<JSONObject?>(null) }
     var expanded by remember { mutableStateOf(setOf<Long>()) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-
-    fun verify() {
-        chain = null
-        scope.launch { chain = app.call("journal.verify") as? JSONObject }
-    }
 
     // Load and poll the chosen source.
     LaunchedEffect(source) {
@@ -279,7 +273,6 @@ fun LogViewer(app: RemoteDevd) {
         expanded = emptySet()
         component = null
         problem = null
-        if (source == LogSource.DEVD || source == LogSource.ACCESS) verify()
         var cursor = 0L
         var first = true
         while (true) {
@@ -404,18 +397,6 @@ fun LogViewer(app: RemoteDevd) {
                 fontSize = 12.sp,
                 modifier = Modifier.weight(1f),
             )
-            if (source == LogSource.DEVD || source == LogSource.ACCESS) {
-                val c = chain
-                val (label, color) =
-                    when {
-                        c == null -> "checking chain…" to Palette.dim
-                        c.optBoolean("ok") ->
-                            "chain ok · ${c.optLong("entries")} entries" to Palette.ok
-                        else -> "chain broken: ${c.optString("brokenAt")}" to Palette.error
-                    }
-                Text(label, color = color, fontSize = 12.sp)
-                TextButton(onClick = ::verify) { Text("re-check") }
-            }
         }
         problem?.let {
             Text(
