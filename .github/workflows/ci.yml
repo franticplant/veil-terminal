@@ -16,6 +16,8 @@ on:
     branches: [main]
   pull_request:
   merge_group:
+  # Dependabot auto-merge starts this for merges that did not trigger it.
+  workflow_dispatch:
 
 permissions:
   contents: read
