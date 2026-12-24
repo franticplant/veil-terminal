@@ -8,7 +8,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** devd's persistent, append-only journal: its log lines and every API call (the access log). */
-
 class Journal(
     private val dir: File,
     private val segmentBytes: Long = 2L * 1024 * 1024,
