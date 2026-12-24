@@ -184,8 +184,11 @@ jobs:
           SHA: ${{ needs.build.outputs.sha }}
         run: |
           for _ in $(seq 1 60); do
-            result=$(gh run list -w CI -c "$SHA" -e push -L 1 --json status,conclusion \
-              --jq '.[0] | "\(.status) \(.conclusion)"')
+            # A push to main, or the run started for an automatic merge;
+            # never a pull request's.
+            result=$(gh run list -w CI -c "$SHA" --json status,conclusion,event \
+              --jq '[.[] | select(.event == "push" or .event == "workflow_dispatch")][0]
+                | select(. != null) | "\(.status) \(.conclusion)"')
             echo "CI on $SHA: ${result:-no run yet}"
             case "$result" in
               "completed success") exit 0 ;;
