@@ -135,7 +135,7 @@ class DevdMethods(private val app: DevdApp) {
                 "devd.logs",
                 Scope.READ,
                 "devd's journal: its log (listener, pairing, updates, hooks) and, with kind=access or " +
-                    "all, the access log. Persistent and hash-chained; oldest first after a cursor.",
+                    "all, the access log. Persistent; oldest first after a cursor.",
                 false,
                 long("after", "Entries with seq greater than this (default 0).", min = 0),
                 int("max", "At most this many (default 200).", min = 1, max = 1000),
@@ -238,27 +238,6 @@ class DevdMethods(private val app: DevdApp) {
             )
         ) { p ->
             app.metrics.history(p.stringListOr("prefixes").orEmpty(), p.longOr("sinceMs", 0))
-        }
-
-        table.add(
-            method(
-                "journal.head",
-                Scope.READ,
-                "The journal's newest seq and hash. Keep it: a later journal.verify plus a read of " +
-                    "that seq shows whether anything up to it was rewritten or cut.",
-            )
-        ) {
-            app.journal.head()
-        }
-
-        table.add(
-            method(
-                "journal.verify",
-                Scope.READ,
-                "Walks the whole hash chain and reports the first break, if any.",
-            )
-        ) {
-            app.journal.verify()
         }
 
         table.add(
