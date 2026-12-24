@@ -31,6 +31,27 @@ fn is_aead(cipher: &str) -> bool {
     cipher.contains("poly1305") || cipher.contains("gcm")
 }
 
+/// The MAC protecting one direction, empty for none. AEAD ciphers
+/// authenticate themselves; a MAC negotiated alongside one is unused.
+fn effective_mac(cipher: &str, mac: &str) -> String {
+    if mac == "none" || is_aead(cipher) {
+        String::new()
+    } else {
+        mac.to_string()
+    }
+}
+
+/// One name for an algorithm negotiated separately for each direction. They
+/// nearly always agree; if not, says which is which.
+fn both_directions(sent: &str, received: &str) -> String {
+    match (sent, received) {
+        (s, r) if s == r => s.to_string(),
+        (s, "") => format!("{s} (sent)"),
+        ("", r) => format!("{r} (received)"),
+        (s, r) => format!("{s} (sent), {r} (received)"),
+    }
+}
+
 /// Key exchanges that are hybrid post-quantum.
 pub(crate) fn is_post_quantum(kex: &str) -> bool {
     kex.starts_with("mlkem") || kex.starts_with("sntrup")
@@ -54,18 +75,16 @@ impl client::Handler for Client {
         _session: &mut client::Session,
     ) -> Result<(), Self::Error> {
         let kex = names.kex.as_ref().to_string();
-        let cipher = names.cipher.as_ref().to_string();
-        let mac = names.client_mac.as_ref().to_string();
+        let sent = names.client_cipher.as_ref();
+        let received = names.server_cipher.as_ref();
         let security = v1::ConnectionSecurity {
             post_quantum: is_post_quantum(&kex),
             kex,
-            // AEAD ciphers authenticate themselves; a negotiated MAC is unused.
-            mac: if mac == "none" || is_aead(&cipher) {
-                String::new()
-            } else {
-                mac
-            },
-            cipher,
+            mac: both_directions(
+                &effective_mac(sent, names.client_mac.as_ref()),
+                &effective_mac(received, names.server_mac.as_ref()),
+            ),
+            cipher: both_directions(sent, received),
             host_key_algorithm: names.key.to_string(),
         };
         self.prompter.log(
@@ -492,5 +511,67 @@ fn describe(methods: &MethodSet) -> String {
         "none".into()
     } else {
         names.join(", ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// russh gates algorithms behind crate features and leaves out, silently,
+    /// whatever is not enabled: a missing feature would drop post-quantum key
+    /// exchange or make servers unreachable without a build error.
+    #[test]
+    fn offers_every_algorithm() {
+        let offered = russh::Preferred::DEFAULT;
+        let kex: Vec<&str> = offered.kex.iter().map(|n| n.as_ref()).collect();
+        for name in [
+            "mlkem768x25519-sha256",
+            "curve25519-sha256",
+            "diffie-hellman-group-exchange-sha256",
+            "diffie-hellman-group14-sha256",
+            "diffie-hellman-group16-sha512",
+        ] {
+            assert!(kex.contains(&name), "{name} missing from {kex:?}");
+        }
+        let ciphers: Vec<&str> = offered.cipher.iter().map(|n| n.as_ref()).collect();
+        assert_eq!(
+            ciphers,
+            [
+                "chacha20-poly1305@openssh.com",
+                "aes256-gcm@openssh.com",
+                "aes256-ctr",
+                "aes192-ctr",
+                "aes128-ctr",
+            ]
+        );
+        let keys: Vec<String> = offered.key.iter().map(|a| a.to_string()).collect();
+        for name in [
+            "ssh-ed25519",
+            "ecdsa-sha2-nistp256",
+            "ecdsa-sha2-nistp384",
+            "ecdsa-sha2-nistp521",
+            "rsa-sha2-512",
+            "rsa-sha2-256",
+        ] {
+            assert!(
+                keys.iter().any(|k| k == name),
+                "{name} missing from {keys:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn describes_each_direction() {
+        assert_eq!(both_directions("aes256-ctr", "aes256-ctr"), "aes256-ctr");
+        assert_eq!(both_directions("", ""), "");
+        assert_eq!(both_directions("a", "b"), "a (sent), b (received)");
+        assert_eq!(both_directions("", "b"), "b (received)");
+        assert_eq!(both_directions("a", ""), "a (sent)");
+        assert_eq!(
+            effective_mac("aes256-ctr", "hmac-sha2-256"),
+            "hmac-sha2-256"
+        );
+        assert_eq!(effective_mac("aes256-gcm@openssh.com", "hmac-sha2-256"), "");
     }
 }

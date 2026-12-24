@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -93,9 +94,31 @@ class SessionRegistry(
     @Volatile private var conn: EngineConnection? = null
     private val byId = ConcurrentHashMap<Long, Session>()
     private val _sessions = MutableStateFlow<List<Session>>(emptyList())
+    private val _foreground = MutableStateFlow<Long?>(null)
+    private val _ordered = MutableStateFlow<List<Session>>(emptyList())
 
     /** Sessions in the order they were opened, closed ones included until [forget]. */
     val sessions: StateFlow<List<Session>> = _sessions
+
+    /**
+     * The session the UI is showing, if one: its content updates count as seen, so its
+     * [Session.unseenOutput] stays 0. Every other session accumulates them.
+     */
+    val foreground: StateFlow<Long?> = _foreground
+
+    /**
+     * [sessions] as the UI should list them: pinned first, then by [Session.lastActivityMs] (newest
+     * first). Closed sessions are still included, but always after every live one, pinned or not.
+     */
+    val ordered: StateFlow<List<Session>> = _ordered
+
+    /** Makes [id] the foreground session (null: none), resetting its unseen output. */
+    fun setForeground(id: Long?) {
+        if (_foreground.value == id) return
+        _foreground.value = id
+        if (id != null) byId[id]?.clearUnseen()
+        publishOrdered()
+    }
 
     /** The engine connection, opened on first use (and again if the engine went away). */
     suspend fun connection(): EngineConnection = connectLock.withLock {
@@ -396,6 +419,7 @@ class SessionRegistry(
         }
         byId[id] = session
         _sessions.value = _sessions.value + session
+        publishOrdered()
         return session
     }
 
@@ -417,10 +441,7 @@ class SessionRegistry(
             add(session.target.host to session.target.port)
             session.target.jump?.let { add(it.host to it.port) }
         }
-        if (
-            (req.host to req.port.toInt()) !in expectedPorts ||
-                req.username != session.target.username
-        ) {
+        if ((req.host to req.port) !in expectedPorts || req.username != session.target.username) {
             log.warn(
                 "session",
                 "sign request does not match the session target; refused",
@@ -455,6 +476,22 @@ class SessionRegistry(
     fun forget(session: Session) {
         byId.remove(session.id)
         _sessions.value = _sessions.value - session
+        publishOrdered()
+    }
+
+    /** Re-sorts [ordered] after a pinning, foreground, activity or phase change. */
+    internal fun sessionChanged() = publishOrdered()
+
+    private fun publishOrdered() {
+        val next =
+            _sessions.value.sortedWith(
+                compareBy<Session> { it.closed }
+                    .thenByDescending { it.pinned }
+                    .thenByDescending { it.lastActivityMs.value }
+                    .thenBy { it.id }
+            )
+        // Frames arrive continuously; only a real reordering should reach the UI.
+        if (next != _ordered.value) _ordered.value = next
     }
 
     private fun dispatch(msg: EngineMsg) {
@@ -541,6 +578,10 @@ data class SessionStatus(
     val detail: String = "",
     /** What the connection negotiated; set once it is open. */
     val security: io.github.franticplant.veil.engine.proto.ConnectionSecurity? = null,
+    /** When the session first became OPEN, in ms since the epoch; 0 if it never did. */
+    val connectedAtMs: Long = 0L,
+    /** When the session first became CLOSED, in ms since the epoch; 0 while it is not closed. */
+    val closedAtMs: Long = 0L,
 ) {
     val closed: Boolean
         get() = phase == SessionPhase.SESSION_PHASE_CLOSED
@@ -572,10 +613,34 @@ internal constructor(
     private val _status = MutableStateFlow(SessionStatus(SessionPhase.SESSION_PHASE_CONNECTING))
     private val _prompt = MutableStateFlow<Prompt?>(null)
     private val _screenVersion = MutableStateFlow(0L)
+    private val _unseenOutput = MutableStateFlow(0L)
+    private val _lastActivityMs = MutableStateFlow(System.currentTimeMillis())
     private val _bell = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private val _clipboard = MutableSharedFlow<ClipboardOffer>(extraBufferCapacity = 4)
 
     val status: StateFlow<SessionStatus> = _status
+
+    /**
+     * Screen updates that arrived while this session was not the foreground session. Reset to 0
+     * when it becomes foreground; stats and log messages never count.
+     */
+    val unseenOutput: StateFlow<Long> = _unseenOutput
+
+    /** When this session last changed (a content update or a phase change), in ms since epoch. */
+    val lastActivityMs: StateFlow<Long> = _lastActivityMs
+
+    /** True once the session closed; the same as [SessionStatus.closed] of [status]. */
+    val closed: Boolean
+        get() = _status.value.closed
+
+    /** Kept at the top of [SessionRegistry.ordered]; changing it re-sorts the list. */
+    @Volatile
+    var pinned: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            registry.sessionChanged()
+        }
 
     /** The open prompt, if the engine is waiting for one. */
     val prompt: StateFlow<Prompt?> = _prompt
@@ -730,7 +795,22 @@ internal constructor(
                 id,
             )
         }
-        _status.value = SessionStatus(phase, detail, security ?: _status.value.security)
+        val now = System.currentTimeMillis()
+        val prev = _status.value
+        _status.value =
+            SessionStatus(
+                phase = phase,
+                detail = detail,
+                security = security ?: prev.security,
+                connectedAtMs =
+                    if (phase == SessionPhase.SESSION_PHASE_OPEN && prev.connectedAtMs == 0L) now
+                    else prev.connectedAtMs,
+                closedAtMs =
+                    if (phase == SessionPhase.SESSION_PHASE_CLOSED && prev.closedAtMs == 0L) now
+                    else prev.closedAtMs,
+            )
+        _lastActivityMs.value = now
+        registry.sessionChanged()
         // Requests already queued still go out; nothing new is accepted.
         if (phase == SessionPhase.SESSION_PHASE_CLOSED) {
             outbox.close()
@@ -762,10 +842,26 @@ internal constructor(
             return
         }
         _screenVersion.value = frame.seq
+        noteContent()
         send(
             ClientMsg.newBuilder()
                 .setFrameAck(FrameAck.newBuilder().setSessionId(id).setSeq(frame.seq))
         )
+    }
+
+    /**
+     * A screen update arrived: it is activity, and it counts as unseen work unless this session is
+     * the foreground one. Stats and log messages are not content and never call this.
+     */
+    private fun noteContent() {
+        _lastActivityMs.value = System.currentTimeMillis()
+        if (registry.foreground.value != id) _unseenOutput.update { it + 1 }
+        registry.sessionChanged()
+    }
+
+    /** The session became foreground: everything it shows from now on has been seen. */
+    internal fun clearUnseen() {
+        _unseenOutput.value = 0L
     }
 
     internal fun onClipboard(offer: ClipboardOffer) {

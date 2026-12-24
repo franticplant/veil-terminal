@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Rational
 import android.view.WindowManager
 import android.widget.Toast
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -40,12 +42,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -91,6 +94,7 @@ import io.github.franticplant.veil.engine.proto.HostKeyPrompt
 import io.github.franticplant.veil.engine.proto.SessionPhase
 import io.github.franticplant.veil.frontend.KeyEncoder.Key
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -193,6 +197,8 @@ private const val DEFAULT_ROWS = 24
 @Composable
 private fun VeilApp(host: EngineHost, profiles: Profiles, pip: Boolean) {
     val sessions by host.sessions.sessions.collectAsState()
+    // The switcher's order: live sessions first, pinned ones on top, most recently active first.
+    val ordered by host.sessions.ordered.collectAsState()
     var currentId by remember { mutableStateOf<Long?>(null) }
     var showHosts by remember { mutableStateOf(true) }
     var showSessions by remember { mutableStateOf(false) }
@@ -201,6 +207,8 @@ private fun VeilApp(host: EngineHost, profiles: Profiles, pip: Boolean) {
     var lastGrid by remember { mutableStateOf(DEFAULT_COLS to DEFAULT_ROWS) }
     val scope = rememberCoroutineScope()
     val current = sessions.firstOrNull { it.id == currentId }
+    // Tell the registry what the user is looking at, so other sessions can count unseen output.
+    LaunchedEffect(currentId) { host.sessions.setForeground(currentId) }
     val ui by host.uiPrefs.values.collectAsState()
     val inTerminal = !showHosts && current != null
     val immersive = ui.fullscreen && inTerminal && !pip
@@ -257,7 +265,7 @@ private fun VeilApp(host: EngineHost, profiles: Profiles, pip: Boolean) {
         if (!pip && (showHosts || current == null)) {
             if (ui.tabsOnTop) {
                 SessionTabs(
-                    sessions = sessions,
+                    sessions = ordered,
                     current = null,
                     onSelect = {
                         currentId = it.id
@@ -277,8 +285,9 @@ private fun VeilApp(host: EngineHost, profiles: Profiles, pip: Boolean) {
         } else {
             TerminalScreen(
                 session = current,
-                sessions = sessions,
+                sessions = ordered,
                 prefs = host.uiPrefs,
+                log = host.log,
                 pip = pip,
                 onSelect = {
                     currentId = it.id
@@ -303,7 +312,7 @@ private fun VeilApp(host: EngineHost, profiles: Profiles, pip: Boolean) {
 
     if (showSessions) {
         SessionsDialog(
-            sessions = sessions,
+            sessions = ordered,
             current = if (showHosts) null else current,
             onSelect = {
                 currentId = it.id
@@ -411,6 +420,7 @@ private fun SessionTabs(
         for (s in sessions) {
             val status by s.status.collectAsState()
             val v by s.screenVersion.collectAsState()
+            val unseen by s.unseenOutput.collectAsState()
             val title =
                 remember(v) { synchronized(s.screen) { s.screen.title } }
                     .ifBlank { s.target.displayName }
@@ -433,6 +443,20 @@ private fun SessionTabs(
                             else -> Color(0xFFE5C07B)
                         }
                     Box(Modifier.size(8.dp).background(color, CircleShape))
+                    // Output that arrived while this tab was in the background.
+                    if (unseen > 0 && s !== current) {
+                        Text(
+                            if (unseen > 99) "99+" else unseen.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(palette.chromeText),
+                            modifier =
+                                Modifier.background(
+                                        Color(palette.chromeActive),
+                                        RoundedCornerShape(8.dp),
+                                    )
+                                    .padding(horizontal = 4.dp),
+                        )
+                    }
                 },
             )
         }
@@ -546,6 +570,7 @@ private fun SessionsDialog(
                         LazyColumn(Modifier.heightIn(max = 360.dp)) {
                             items(filtered, key = { it.id }) { s ->
                                 val status by s.status.collectAsState()
+                                val unseen by s.unseenOutput.collectAsState()
                                 val title = titles[s.id].orEmpty()
                                 Row(
                                     Modifier.fillMaxWidth()
@@ -585,10 +610,13 @@ private fun SessionsDialog(
                                                 if (status.detail.isBlank()) ""
                                                 else ": ${status.detail.take(80)}"
                                         Text(
-                                            state,
+                                            if (unseen > 0) "$state · $unseen new" else state,
                                             style = MaterialTheme.typography.labelSmall,
                                             maxLines = 1,
                                         )
+                                    }
+                                    TextButton(onClick = { s.pinned = !s.pinned }) {
+                                        Text(if (s.pinned) "Unpin" else "Pin")
                                     }
                                     TextButton(onClick = { onSelect(s) }) { Text("Go") }
                                     TextButton(onClick = { peek = s }) { Text("See") }
@@ -721,7 +749,7 @@ private fun HostsScreen(
             TextButton(onClick = { knownHosts = true }) { Text("Known hosts") }
             TextButton(onClick = { settings = true }) { Text("Settings") }
         }
-        if (settings) SettingsDialog(host.uiPrefs) { settings = false }
+        if (settings) SettingsDialog(host.uiPrefs, host.log) { settings = false }
         if (keysOpen)
             KeysDialog(host.sshKeys, host.uiPrefs.values.value.keysWhileUnlocked) {
                 keysOpen = false
@@ -1054,11 +1082,13 @@ private fun ProfileDialog(
 
 // ---- Terminal -----------------------------------------------------------
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun TerminalScreen(
     session: Session,
     sessions: List<Session>,
     prefs: UiPrefs,
+    log: io.github.franticplant.veil.engine.LogRing,
     pip: Boolean,
     onSelect: (Session) -> Unit,
     onHosts: () -> Unit,
@@ -1078,7 +1108,7 @@ private fun TerminalScreen(
     var offer by remember { mutableStateOf<ClipboardOffer?>(null) }
     var selecting by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(false) }
-    if (settings) SettingsDialog(prefs) { settings = false }
+    if (settings) SettingsDialog(prefs, log) { settings = false }
 
     LaunchedEffect(session) {
         session.bell.collect {
@@ -1100,7 +1130,9 @@ private fun TerminalScreen(
 
     val immersive = ui.fullscreen && !pip
     val coverCutout = immersive && ui.coverCutout
-    val showBar = !pip && (ui.tabsOnTop || !coverCutout)
+    // While the keyboard is up the grid is the whole UI: chrome returns when it closes.
+    val imeVisible = WindowInsets.isImeVisible && !pip
+    val showBar = !pip && !imeVisible && (ui.tabsOnTop || !coverCutout)
     val barSpace = if (!showBar) 0.dp else if (ui.tabsOnTop) 44.dp else 48.dp
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
@@ -1173,7 +1205,7 @@ private fun TerminalScreen(
                         }
                     }
                 }
-                if (!ui.extraKeys && !pip) {
+                if (!ui.extraKeys && !pip && !imeVisible) {
                     // The keys bar is hidden: a small handle brings it back.
                     Box(
                         Modifier.align(Alignment.BottomEnd)
@@ -1194,9 +1226,16 @@ private fun TerminalScreen(
             LaunchedEffect(version) { view?.invalidate() }
 
             if (status.phase != SessionPhase.SESSION_PHASE_OPEN) {
-                StatusLine(status.phase, status.detail, status.closed, onReconnect, onDismiss)
+                StatusLine(
+                    status.phase,
+                    status.detail,
+                    status.closed,
+                    onReconnect,
+                    onDismiss,
+                    onDismiss,
+                )
             }
-            if (ui.extraKeys && !pip) {
+            if (ui.extraKeys && !pip && !imeVisible) {
                 ExtraKeys(
                     view = view,
                     ctrl = stickyState[0],
@@ -1275,6 +1314,7 @@ private fun StatusLine(
     detail: String,
     closed: Boolean,
     onReconnect: () -> Unit,
+    onCancel: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val label =
@@ -1285,21 +1325,46 @@ private fun StatusLine(
             SessionPhase.SESSION_PHASE_CLOSED -> "Closed"
             else -> ""
         }
+    val working =
+        phase == SessionPhase.SESSION_PHASE_CONNECTING ||
+            phase == SessionPhase.SESSION_PHASE_VERIFYING_HOST ||
+            phase == SessionPhase.SESSION_PHASE_AUTHENTICATING
+    // Elapsed time is the difference between "slow" and "stuck": it makes a long boot or a stalled
+    // handshake legible instead of an open-ended spinner.
+    var seconds by remember { mutableStateOf(0L) }
+    if (working) {
+        LaunchedEffect(phase) {
+            val start = SystemClock.elapsedRealtime()
+            while (true) {
+                seconds = (SystemClock.elapsedRealtime() - start) / 1000
+                delay(500)
+            }
+        }
+    }
     Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(8.dp)) {
-            Text(label, style = MaterialTheme.typography.labelLarge)
+        Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (working && seconds > 0) "$label ${seconds}s" else label,
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.weight(1f),
+                )
+                if (closed) {
+                    TextButton(onClick = onReconnect) { Text("Reconnect") }
+                    TextButton(onClick = onDismiss) { Text("Close tab") }
+                } else if (working) {
+                    TextButton(onClick = onCancel) { Text("Cancel") }
+                }
+            }
+            if (working) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
+            }
             if (detail.isNotEmpty()) {
                 Text(
                     detail,
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace,
                 )
-            }
-            if (closed) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = onReconnect) { Text("Reconnect") }
-                    OutlinedButton(onClick = onDismiss) { Text("Close tab") }
-                }
             }
         }
     }
@@ -1582,10 +1647,16 @@ val LocalPalette = staticCompositionLocalOf { Palette.VEIL }
 
 /** Theme, clipboard policy and screen options. */
 @Composable
-private fun SettingsDialog(prefs: UiPrefs, onDismiss: () -> Unit) {
+private fun SettingsDialog(
+    prefs: UiPrefs,
+    log: io.github.franticplant.veil.engine.LogRing,
+    onDismiss: () -> Unit,
+) {
     val ui by prefs.values.collectAsState()
     var showLicenses by remember { mutableStateOf(false) }
+    var showDiagnostics by remember { mutableStateOf(false) }
     if (showLicenses) LicensesDialog { showLicenses = false }
+    if (showDiagnostics) DiagnosticsDialog(log) { showDiagnostics = false }
     AlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
@@ -1734,9 +1805,58 @@ private fun SettingsDialog(prefs: UiPrefs, onDismiss: () -> Unit) {
                     "Text size ${ui.fontSizeSp} sp (pinch the terminal to change)",
                     style = MaterialTheme.typography.bodySmall,
                 )
+                TextButton(onClick = { showDiagnostics = true }) { Text("Diagnostics") }
                 TextButton(onClick = { showLicenses = true }) { Text("Open-source licenses") }
             }
         },
+    )
+}
+
+/**
+ * The app log, readable in the release build too: the evidence for a failure that just happened.
+ */
+@Composable
+private fun DiagnosticsDialog(
+    log: io.github.franticplant.veil.engine.LogRing,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val text = remember { log.exportText(400) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Diagnostics") },
+        text = {
+            Column {
+                Text(
+                    "The last ${text.lines().size} app log lines, kept on disk so they survive a " +
+                        "restart. Nothing is sent anywhere unless you copy it.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Spacer(Modifier.height(8.dp))
+                SelectionContainer {
+                    Text(
+                        text,
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier =
+                            Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    context
+                        .getSystemService(ClipboardManager::class.java)
+                        .setPrimaryClip(ClipData.newPlainText("veil diagnostics", text))
+                    onDismiss()
+                }
+            ) {
+                Text("Copy")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } },
     )
 }
 

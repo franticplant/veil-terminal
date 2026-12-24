@@ -2,6 +2,7 @@ package io.github.franticplant.veil
 
 import android.app.Application
 import io.github.franticplant.veil.engine.EngineBackend
+import io.github.franticplant.veil.engine.FileLogSink
 import io.github.franticplant.veil.engine.HostBackend
 import io.github.franticplant.veil.engine.KnownHostsStore
 import io.github.franticplant.veil.engine.LocalBackend
@@ -70,7 +71,13 @@ class VeilApplication : Application(), EngineHost {
         get() = backend.kind
 
     /** The app-side log, shared by the session layer and (in dev builds) the dev API. */
-    val log = LogRing()
+    private val logFile by lazy { File(filesDir, "logs/app.jsonl") }
+
+    /** Durable, so a failure that killed the process is still visible after the restart. */
+    override val log: LogRing by lazy {
+        val sink = FileLogSink(logFile)
+        LogRing(persist = sink).also { it.restoreFrom(sink, 500) }
+    }
 
     /** When this process started, for uptime. */
     val startedAtMs = System.currentTimeMillis()

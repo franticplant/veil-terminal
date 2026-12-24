@@ -43,7 +43,20 @@ libc = "0.2"
 # The terminal state machine only; its default "serde" feature is not needed.
 alacritty_terminal = { version = "0.26.0", default-features = false }
 # ring, not the default aws-lc-rs: ring cross-compiles with the NDK alone.
-russh = { version = "0.65.0", default-features = false, features = ["ring", "rsa"] }
+# Without default features russh speaks only Ed25519, Curve25519 and
+# ChaCha20-Poly1305, so each algorithm family Veil offers is named here
+# (core/engine/src/ssh.rs tests the list). hash-sha1 is for hashed known_hosts
+# entries; no SHA-1 algorithm is offered to servers.
+russh = { version = "0.66.2", default-features = false, features = [
+    "ring",
+    "cipher-aes-ctr",
+    "cipher-aes-gcm",
+    "hash-sha1",
+    "kex-dh",
+    "kex-mlkem",
+    "key-ecdsa",
+    "key-rsa",
+] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
