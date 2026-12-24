@@ -41,7 +41,7 @@ allow-wildcard-paths = true
 # RustSec advisories fail the build; ignore one only with a written reason.
 ignore = [
     # Marvin: timing side channel in the rsa crate's private-key operations
-    # (decryption, signing). Veil uses rsa (via russh's "rsa" feature) only to
+    # (decryption, signing). Veil uses rsa (via russh's "key-rsa" feature) only to
     # verify servers' RSA host keys and signatures, which are public-key
     # operations. Client private keys never touch this crate: they live in the
     # credential Vault / Android Keystore. Revisit if that ever changes, or

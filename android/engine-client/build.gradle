@@ -57,6 +57,7 @@ def cargoNdk = tasks.register('cargoNdk', Exec) {
 android {
     namespace = 'io.github.franticplant.veil.engine'
     compileSdk = 37
+    compileSdkMinor = 1
 
     defaultConfig {
         minSdk = 34

@@ -53,6 +53,10 @@ class TerminalView(context: Context) : View(context) {
     var stickyShift = false
     var onStickyConsumed: (() -> Unit)? = null
 
+    /** Text the IME is still composing; drawn at the cursor and never sent until committed. */
+    private var composing = ""
+    private var flushingComposing = false
+
     /** The color theme. */
     var palette: Palette = Palette.VEIL
         set(value) {
@@ -173,6 +177,7 @@ class TerminalView(context: Context) : View(context) {
         }
         drawSelection(canvas)
         drawCursor(canvas, screen)
+        drawComposing(canvas, screen)
         if (flashUntil > android.os.SystemClock.uptimeMillis()) {
             bgPaint.color = palette.fg
             bgPaint.alpha = 40
@@ -227,8 +232,32 @@ class TerminalView(context: Context) : View(context) {
         }
     }
 
+    /**
+     * Draws text the IME is still composing at the cursor. The terminal only renders what the
+     * remote echoed, so without this a composition (CJK, for example) is invisible until commit.
+     */
+    private fun drawComposing(canvas: Canvas, screen: ScreenModel) {
+        if (composing.isEmpty() || screen.scrollOffset != 0) return
+        val cur = screen.cursor
+        if (cur.row < 0 || cur.col < 0 || cur.row >= screen.rows) return
+        val x = cur.col * cellW
+        val y = cur.row * cellH
+        if (x >= width) return
+        canvas.save()
+        canvas.clipRect(x, y, width.toFloat(), y + cellH)
+        bgPaint.color = palette.chromeActive
+        bgPaint.alpha = 64
+        canvas.drawRect(x, y, width.toFloat(), y + cellH, bgPaint)
+        bgPaint.alpha = 255
+        paint.color = palette.fg
+        canvas.drawText(composing, x, y + baseline, paint)
+        val underline = max(2f, cellH / 14)
+        bgPaint.color = palette.cursor
+        canvas.drawRect(x, y + cellH - underline, width.toFloat(), y + cellH, bgPaint)
+        canvas.restore()
+    }
+
     // ---- Touch and mouse ----------------------------------------------------
-    //
     // Fingers: a tap is a left click when the remote reports the mouse, otherwise it opens the
     // keyboard (a long press always does). Dragging scrolls: wheel events when the remote reports
     // the mouse, arrow keys on the alternate screen (less, vim), otherwise scrollback. Two fingers
@@ -595,8 +624,28 @@ class TerminalView(context: Context) : View(context) {
 
     /** Sends [bytes] to the session. */
     fun send(bytes: ByteArray) {
+        // A pending composition must reach the remote before anything that follows it.
+        flushComposing()
         clearSelection()
         session?.input(bytes)
+    }
+
+    /**
+     * Commits text the IME was still composing. The terminal only renders what the remote echoed,
+     * so an unfinished composition would otherwise be dropped when a key bypasses the IME (an
+     * extra-keys button or a hardware keyboard).
+     */
+    private fun flushComposing() {
+        if (composing.isEmpty() || flushingComposing) return
+        val text = composing
+        composing = ""
+        flushingComposing = true
+        try {
+            send(KeyEncoder.text(text))
+        } finally {
+            flushingComposing = false
+        }
+        invalidate()
     }
 
     private fun takeMods(
@@ -638,14 +687,17 @@ class TerminalView(context: Context) : View(context) {
     override fun onCheckIsTextEditor() = true
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
-        // Plain characters without prediction, so keys arrive as they are typed.
+        // Plain text without prediction or autocorrect, so keys arrive as typed. The
+        // visible-password variation used to be used here, but it disables composing in CJK
+        // keyboards; the view draws the composition itself instead.
         outAttrs.inputType =
             InputType.TYPE_CLASS_TEXT or
-                InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
+                InputType.TYPE_TEXT_VARIATION_NORMAL or
                 InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         outAttrs.imeOptions =
             EditorInfo.IME_FLAG_NO_FULLSCREEN or
                 EditorInfo.IME_FLAG_NO_EXTRACT_UI or
+                EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or
                 EditorInfo.IME_ACTION_NONE
         return TerminalInputConnection()
     }
@@ -655,18 +707,22 @@ class TerminalView(context: Context) : View(context) {
 
         override fun commitText(text: CharSequence, newCursorPosition: Int): Boolean {
             composing = ""
+            invalidate()
             if (text.isNotEmpty()) sendText(text.toString())
             return true
         }
 
         override fun setComposingText(text: CharSequence, newCursorPosition: Int): Boolean {
             composing = text.toString()
+            invalidate()
             return true
         }
 
         override fun finishComposingText(): Boolean {
-            if (composing.isNotEmpty()) sendText(composing)
+            val text = composing
             composing = ""
+            invalidate()
+            if (text.isNotEmpty()) sendText(text)
             return true
         }
 

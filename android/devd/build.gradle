@@ -40,6 +40,7 @@ def cargoNdk = tasks.register('cargoNdk', Exec) {
 android {
     namespace = 'io.github.franticplant.veil.devd'
     compileSdk = 37
+    compileSdkMinor = 1
 
     defaultConfig {
         applicationId = 'io.github.franticplant.veil.devd'

@@ -35,6 +35,7 @@ def cargoNdk = tasks.register('cargoNdk', Exec) {
 android {
     namespace = 'io.github.franticplant.veil.vm'
     compileSdk = 37
+    compileSdkMinor = 1
 
     defaultConfig {
         // Permanent: the package that holds MANAGE_VIRTUAL_MACHINE.
