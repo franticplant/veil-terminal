@@ -17,10 +17,10 @@ protocol-enforced authority and capability boundaries — who may dial, own a le
 frames for a session — plus deliberately limited descriptor grants, not merely crash containment.
 They are not kernel-enforced tenant isolation: all Workers processes share the
 guest UID (6000 on the tested build) and one SELinux domain, so same-UID signals and denial of
-service remain possible. In `v0.1.0`, **Monolith** is the stable default; **Workers** is selectable
+service remain possible. In `v0.2.0`, **Monolith** is the stable default; **Workers** is selectable
 and experimental.
 
-The current stable release is `v0.1.0`, validated on a Pixel 8 running GrapheneOS.
+The current stable release is `v0.2.0`. VM mode was validated on a Pixel 8 running GrapheneOS with `v0.1.0`.
 
 ```mermaid
 flowchart LR
@@ -154,7 +154,7 @@ More: [component layout](docs/design/0001-component-layout.md),
 [guest decomposition and its security limits](docs/design/0005-guest-decomposition.md),
 [threat models](docs/security/0001-threat-models.md),
 [development control](docs/dev-control.md),
-[release notes](docs/release-notes/v0.1.0.md).
+[release notes](docs/release-notes/v0.2.0.md).
 
 ## License
 
